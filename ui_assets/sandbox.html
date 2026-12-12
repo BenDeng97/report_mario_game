@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+  <title>UI Assets Sandbox — D</title>
+  <style>
+    body { margin: 0; background: #222; color: #eee; font-family: sans-serif;
+           display: flex; flex-direction: column; align-items: center; }
+    canvas { background: #5c94fc; image-rendering: pixelated; border: 2px solid #444; margin-top: 12px; }
+    p { font-size: 14px; margin: 8px 0; }
+  </style>
+</head>
+<body>
+  <h3>ui_assets/ 獨立測試頁（D）</h3>
+  <p>UI 畫在螢幕座標（不扣 camera.x）　|　D 請在此替換 HUD／選單／音效佔位</p>
+  <canvas id="sandbox" width="800" height="480"></canvas>
+
+  <script src="../shared.js"></script>
+  <script src="ui.js"></script>
+  <script>
+    const canvas = document.getElementById('sandbox');
+    const ctx = canvas.getContext('2d');
+
+    // 最小假玩家（UI 只讀其狀態，這裡給固定值即可）
+    const fakePlayer = { x: 100, y: 200, width: 22, height: 30, vx: 0, vy: 0, state: 'idle' };
+    const ui = new UI(fakePlayer);
+
+    let last = performance.now();
+    function loop(now) {
+      const dt = Math.min((now - last) / 1000, 1 / 30);
+      last = now;
+
+      ui.update(dt);
+
+      // 背景：簡單裝飾，方便確認 UI 是畫在最上層
+      ctx.fillStyle = '#5c94fc';
+      ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+      ctx.fillStyle = '#9c5a2c';
+      ctx.fillRect(0, CANVAS_H - 64, CANVAS_W, 64);
+
+      ui.draw(ctx);
+
+      // 說明文字
+      ctx.fillStyle = '#fff'; ctx.font = '13px sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('（此頁僅測試 UI 層：正式整合請開根目錄 index.html）', CANVAS_W / 2, 240);
+
+      requestAnimationFrame(loop);
+    }
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>

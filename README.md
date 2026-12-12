@@ -1,67 +1,69 @@
-# 馬力歐遊戲
+# 馬力歐遊戲（四人分工版）
 
-## 執行方式
+## 資料夾＝領地
 
-直接用瀏覽器開啟 `index.html` 即可（純前端、無套件、不需伺服器）。
+| 資料夾 | 負責人 | 內容 |
+|---|---|---|
+| `player/` | A | 主角物理、狀態機、地形碰撞、`sandbox.html` |
+| `entities/` | B | 怪物、道具、問號磚、旗幟、`sandbox.html` |
+| `levels/` | C | 關卡地圖、地格資料、`sandbox.html` |
+| `ui_assets/` | D | HUD、選單、音效、`sandbox.html` |
+| 根目錄 | A | `shared.js`（共用契約）、`main.js`（銜接層）、`index.html` |
 
-**操作**：← → 或 A/D 移動｜空白鍵 / Z / ↑ 跳躍（**長按大跳、短按小跳**）
+**規則：每人只改自己資料夾內的檔案。** 各自開 branch、各自 push，因為改動的檔案互不重疊，所以 100% 零衝突。
 
-## 分工
+## 共用契約（`shared.js`，只讀不改）
 
-| 組員 | 負責內容 |
-|------|----------|
-| A | 玩家物理（加速度/摩擦力/重力/可變跳躍）、狀態機（待機/跑步/跳躍/受傷無敵閃爍）、與代號 1 地形的碰撞、`getBounds()` 接口、主迴圈整合 |
-| B | 問號磚(2)實體、怪物(3)生成與巡邏、旗幟(9)過關判定、`onCollide(player)` |
-| C | 美術素材、正式地圖二維陣列 |
+- **地格代號**：`0` 空氣、`1` 地板、`2` 問號磚、`3` 怪物出生點、`9` 終點
+- **玩家狀態格式**：`{ x, y, width, height, vx, vy }`
+- **全域常數**：`TILE`、`CANVAS_W/H`、`camera`（攝影機共用狀態）
 
-## 地格代號約定（C 的地圖二維陣列）
+要改契約數值請找 A。
 
-```
-0：空氣（可通行）
-1：一般地板/牆壁（A：solid，玩家可站立/碰撞）
-2：問號磚塊（B：生成磚塊實體；對玩家穿透）
-3：巡邏小怪出生點（B）
-9：終點旗幟（B：判定過關）
-```
+## 統一模組介面
 
-## A/B 碰撞約定（標準矩形接口）
-
-A 的玩家與 B 的所有怪物/機關都必須提供：
+每個模組對外都提供：
 
 ```js
-getBounds() → { x, y, width, height }
+update(dt)   // dt = deltaTime（秒），主迴圈已 clamp
+draw(ctx)    // world 模組要扣 camera.x；UI 模組畫螢幕座標
 ```
 
-`main.js` 的主迴圈每幀自動檢查 A 與 B 的矩形是否重疊，重疊時直接觸發 B 的 `onCollide(player)`，雙方不用看對方程式碼。
-
-B 的實體註冊方式（`main.js` 中的 `gameEntities` 陣列）：
+所有「實體」（主角、怪物、道具）另提供：
 
 ```js
-gameEntities.push({
-  getBounds() { return { x, y, width, height }; },
-  onCollide(player) {
-    // ouch：呼叫 player.hurt() 讓玩家受傷進入無敵閃爍
-    // player.hurt(方向) 回傳 false 代表玩家當前無敵中
-  },
-});
+getBounds()      // → { x, y, width, height } 世界座標容納盒
+onCollide(player) // 被 main.js 偵測到重疊時呼叫；要玩家受傷就 player.hurt(方向)
 ```
 
-## 檔案結構
+`main.js` 只負責：實例化四模組 → 照序 `update(dt)` → 重疊偵測觸發 `onCollide` → 照序 `draw(ctx)`。** nobody 看得到別人的程式碼，只看介面。**
+
+## 載入順序（`index.html`）
 
 ```
-index.html        畫布與腳本載入
-js/config.js      物理常數（手感調整集中處）
-js/levels.js      測試用地圖（A；等 C 正式地圖替換）
-js/tiles.js       地圖資料層：isSolid() 判定 + 佔位色塊渲染
-js/player.js      玩家：物理、狀態機、地形碰撞、getBounds()
-js/main.js        主迴圈：輸入、攝影機、A/B 重疊偵測、重生
+shared.js → levels/ → player/ → entities/ → ui_assets/ → main.js
 ```
 
-## A 的物理系統重點（`js/player.js`）
+## 獨立測試
 
-- 水平：地面/空中分開的加速度、放開按鍵摩擦力減速、最大速度上限
-- 重力 + 終端速度；長按跳鍵上升期小重力（大跳）、提前放開截斷上升速度（小跳）
-- 土狼時間（離地 0.1s 內仍可跳）與跳躍輸入緩衝（落地前 0.12s 按跳自動起跳）
-- 狀態機：`idle / run / jump / hurt`；`hurt()` 觸發 2 秒無敵閃爍 + 擊退
-- 地形碰撞：X/Y 軸分離 AABB 解析，只有代號 1 是 solid
-- 掉出地圖底部自動回出生點
+每人在自己的資料夾開 `sandbox.html`（雙擊或用本地伺服器開啟），不用整合其他人的模組：
+
+- `player/sandbox.html`：測主角手感
+- `levels/sandbox.html`：測地圖預覽（← → 平移攝影機）
+- `entities/sandbox.html`：測碰撞管線（含踩踏／受傷）
+- `ui_assets/sandbox.html`：測 UI 層
+
+> ** Troubleshooting **：sandbox 會用 `../shared.js` 等父層路徑。一般瀏覽器（Chrome／Edge）雙擊即可；
+> 若某些內建／受限瀏覽器封鎖 file:// 的 `..` 資源載入（主控台出現 ERR_FAILED），
+> 請改用本地伺服器開啟（例如 `python -m http.server` 或任何靜態伺服器）再連 `http://localhost:…`。
+
+## 工作流程
+
+1. 各自切出自己的 branch（如 `feature/memberB_enemy_item_trap`）
+2. 只在自己資料夾內開發、用自己的 `sandbox.html` 測試
+3. commit → push 自己的 branch；因為領地不重疊，合併時零衝突
+4. 正式整合：把各自的 branch 合進 `main`（`main.js`／`index.html` 由 A 維護，如有衝突由 A 處理）
+
+## 操作
+
+← → 或 A/D 移動｜空白鍵 / ↑ / W 跳躍（長按大跳、短按小跳）｜F3 開關除錯面板

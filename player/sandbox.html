@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+  <title>Player Sandbox — A</title>
+  <style>
+    body { margin: 0; background: #222; color: #eee; font-family: sans-serif;
+           display: flex; flex-direction: column; align-items: center; }
+    canvas { background: #5c94fc; image-rendering: pixelated; border: 2px solid #444; margin-top: 12px; }
+    p { font-size: 14px; margin: 8px 0; }
+  </style>
+</head>
+<body>
+  <h3>player/ 獨立測試頁（A）</h3>
+  <p>← → / A D 移動　|　空白 / ↑ / W 跳躍（長按大跳、短按小跳）　|　F3 開關除錯面板</p>
+  <canvas id="sandbox" width="800" height="480"></canvas>
+
+  <!-- 只載入 A 需要的檔案：共用契約 + 地圖（isSolid 來源）+ 主角 -->
+  <script src="../shared.js"></script>
+  <script src="../levels/levels.js"></script>
+  <script src="player.js"></script>
+  <script>
+    const canvas = document.getElementById('sandbox');
+    const ctx = canvas.getContext('2d');
+
+    // ---- 迷你輸入 ----
+    const input = { left: false, right: false, jumpHeld: false, jumpPressed: false };
+    addEventListener('keydown', e => {
+      if (e.code === 'ArrowLeft' || e.code === 'KeyA') input.left = true;
+      if (e.code === 'ArrowRight' || e.code === 'KeyD') input.right = true;
+      if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') {
+        if (!input.jumpHeld) input.jumpPressed = true;
+        input.jumpHeld = true;
+        e.preventDefault();
+      }
+      if (e.code === 'F3') { showDebug = !showDebug; e.preventDefault(); }
+    });
+    addEventListener('keyup', e => {
+      if (e.code === 'ArrowLeft' || e.code === 'KeyA') input.left = false;
+      if (e.code === 'ArrowRight' || e.code === 'KeyD') input.right = false;
+      if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') input.jumpHeld = false;
+    });
+
+    // ---- 實例化 ----
+    const level = new Level(TEST_LEVEL);
+    const player = new Player(SPAWN_TILE.x, SPAWN_TILE.y, level, input);
+
+    let showDebug = true;
+    let last = performance.now();
+
+    function loop(now) {
+      const dt = Math.min((now - last) / 1000, 1 / 30);
+      last = now;
+
+      player.update(dt);
+      camera.x = Math.max(0, Math.min(
+        player.x + player.width / 2 - CANVAS_W / 2,
+        level.pixelW - CANVAS_W
+      ));
+      if (player.y > level.pixelH + RESPAWN_MARGIN) {
+        player.x = SPAWN_TILE.x * TILE; player.y = SPAWN_TILE.y * TILE;
+        player.vx = 0; player.vy = 0;
+      }
+
+      ctx.fillStyle = '#5c94fc';
+      ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+      level.draw(ctx);
+      player.draw(ctx);
+
+      if (showDebug) {
+        ctx.fillStyle = 'rgba(0,0,0,0.5)';
+        ctx.fillRect(CANVAS_W - 210, CANVAS_H - 74, 200, 64);
+        ctx.fillStyle = '#0f0'; ctx.font = '12px monospace';
+        ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+        ctx.fillText(`state: ${player.state}`, CANVAS_W - 200, CANVAS_H - 66);
+        ctx.fillText(`pos: ${player.x.toFixed(0)}, ${player.y.toFixed(0)}`, CANVAS_W - 200, CANVAS_H - 50);
+        ctx.fillText(`vel: ${player.vx.toFixed(0)}, ${player.vy.toFixed(0)}`, CANVAS_W - 200, CANVAS_H - 34);
+        ctx.fillText(`grounded: ${player.grounded}`, CANVAS_W - 200, CANVAS_H - 18);
+      }
+
+      input.jumpPressed = false;
+      requestAnimationFrame(loop);
+    }
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>

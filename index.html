@@ -25,13 +25,14 @@
 </head>
 <body>
   <canvas id="game" width="800" height="480"></canvas>
-  <p>操作：← → 或 A/D 移動　|　空白鍵 / Z / ↑ 跳躍（長按大跳、短按小跳）</p>
+  <p>操作：← → 或 A/D 移動　|　空白鍵 / ↑ / W 跳躍（長按大跳、短按小跳）　|　F3 除錯資訊</p>
 
-  <!-- 載入順序：設定 → 地格/地圖 → 玩家 → 主程式 -->
-  <script src="js/config.js"></script>
-  <script src="js/levels.js"></script>
-  <script src="js/tiles.js"></script>
-  <script src="js/player.js"></script>
-  <script src="js/main.js"></script>
+  <!-- 載入順序：共用契約 → 四模組（被依賴者先載入）→ 銜接層 -->
+  <script src="shared.js"></script>
+  <script src="levels/levels.js"></script>
+  <script src="player/player.js"></script>
+  <script src="entities/entities.js"></script>
+  <script src="ui_assets/ui.js"></script>
+  <script src="main.js"></script>
 </body>
 </html>

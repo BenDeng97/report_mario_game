@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+  <title>Levels Sandbox — C</title>
+  <style>
+    body { margin: 0; background: #222; color: #eee; font-family: sans-serif;
+           display: flex; flex-direction: column; align-items: center; }
+    canvas { background: #5c94fc; image-rendering: pixelated; border: 2px solid #444; margin-top: 12px; }
+    p { font-size: 14px; margin: 8px 0; }
+  </style>
+</head>
+<body>
+  <h3>levels/ 獨立測試頁（C）</h3>
+  <p>← → 平移攝影機預覽整張地圖　|　C 請在此替換 TEST_LEVEL 並驗證 isSolid()／draw() 行為</p>
+  <canvas id="sandbox" width="800" height="480"></canvas>
+
+  <script src="../shared.js"></script>
+  <script src="levels.js"></script>
+  <script>
+    const canvas = document.getElementById('sandbox');
+    const ctx = canvas.getContext('2d');
+
+    const level = new Level(TEST_LEVEL);
+
+    // 預覽用：← → 平移攝影機
+    let panL = false, panR = false;
+    addEventListener('keydown', e => {
+      if (e.code === 'ArrowLeft') panL = true;
+      if (e.code === 'ArrowRight') panR = true;
+    });
+    addEventListener('keyup', e => {
+      if (e.code === 'ArrowLeft') panL = false;
+      if (e.code === 'ArrowRight') panR = false;
+    });
+
+    let last = performance.now();
+    function loop(now) {
+      const dt = Math.min((now - last) / 1000, 1 / 30);
+      last = now;
+
+      if (panL) camera.x -= 400 * dt;
+      if (panR) camera.x += 400 * dt;
+      camera.x = Math.max(0, Math.min(camera.x, Math.max(0, level.pixelW - CANVAS_W)));
+
+      level.update(dt);
+
+      ctx.fillStyle = '#5c94fc';
+      ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+      level.draw(ctx);
+
+      // 除錯：顯示尺寸與出生點
+      ctx.fillStyle = 'rgba(0,0,0,0.5)';
+      ctx.fillRect(10, 10, 260, 48);
+      ctx.fillStyle = '#0f0'; ctx.font = '12px monospace';
+      ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+      ctx.fillText(`size: ${level.width}x${level.height} tiles`, 20, 18);
+      ctx.fillText(`spawn: ${SPAWN_TILE.x},${SPAWN_TILE.y}`, 20, 36);
+
+      requestAnimationFrame(loop);
+    }
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
