@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+  <title>馬力歐遊戲</title>
+  <style>
+    body {
+      margin: 0;
+      background: #222;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      height: 100vh;
+      font-family: sans-serif;
+      color: #eee;
+    }
+    canvas {
+      background: #5c94fc; /* 馬力歐天空藍 */
+      image-rendering: pixelated;
+      border: 2px solid #444;
+    }
+    p { margin: 8px 0 0; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <canvas id="game" width="800" height="480"></canvas>
+  <p>操作：← → 或 A/D 移動　|　空白鍵 / Z / ↑ 跳躍（長按大跳、短按小跳）</p>
+
+  <!-- 載入順序：設定 → 地格/地圖 → 玩家 → 主程式 -->
+  <script src="js/config.js"></script>
+  <script src="js/levels.js"></script>
+  <script src="js/tiles.js"></script>
+  <script src="js/player.js"></script>
+  <script src="js/main.js"></script>
+</body>
+</html>
