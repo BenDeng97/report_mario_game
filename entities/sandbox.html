@@ -1,0 +1,752 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>空洞騎士風格 — Member B 實體沙盒</title>
+<!--
+  ⚠ 本頁使用原生 ES Modules，必須透過 HTTP 開啟（file:// 會被 CORS 擋下）。
+  請在專案根目錄執行：
+    npx serve            或    python -m http.server 8000
+  然後瀏覽：
+    http://localhost:3000/entities/sandbox.html
+-->
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh;
+    background: radial-gradient(ellipse at 50% 0%, #1a2230 0%, #0b0e14 60%, #06080c 100%);
+    color: #cfd6e4;
+    font-family: "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+    display: flex; flex-direction: column; align-items: center;
+    padding: 16px;
+  }
+  h1 { font-size: 17px; font-weight: 600; letter-spacing: 2px; color: #9fb3c8; margin: 4px 0 10px; }
+  canvas {
+    display: block;
+    border: 1px solid #2a3444;
+    border-radius: 6px;
+    box-shadow: 0 0 40px rgba(80,120,200,0.12);
+    background: #0d1119;
+  }
+  #hint { margin-top: 10px; font-size: 13px; color: #7a8699; text-align: center; line-height: 1.8; }
+  kbd { background:#1c2431; border:1px solid #33405a; border-bottom-width:2px; border-radius:4px; padding:1px 6px; font-size:12px; color:#c9d4e6; }
+  #filewarn { display:none; margin-top:10px; padding:10px 14px; border:1px solid #8a6d2a; background:#2a2313; color:#ffd76a; border-radius:6px; font-size:13px; max-width:960px; }
+</style>
+</head>
+<body>
+  <h1>空洞騎士風格 — Member B 實體沙盒（怪物 / 道具 / 陷阱）</h1>
+  <canvas id="game" width="960" height="576"></canvas>
+  <div id="filewarn">⚠ 偵測到以 file:// 開啟：ES Modules 需透過 HTTP 提供。請在專案根目錄執行 <kbd>npx serve</kbd> 或 <kbd>python -m http.server</kbd>，再開啟 <kbd>http://localhost:3000/entities/sandbox.html</kbd></div>
+  <p id="hint">
+    <kbd>←</kbd>/<kbd>→</kbd> 或 <kbd>A</kbd>/<kbd>D</kbd> 移動　
+    <kbd>Space</kbd>/<kbd>Z</kbd> 跳躍　
+    <kbd>J</kbd> 地面橫向斬／空中下劈　
+    <kbd>R</kbd> 重置沙盒
+  </p>
+
+<script type="module">
+import { Crawlid, Vengefly, HuskGuard } from './enemy.js';
+import { Geo, SoulTotem, AbilityRelic, SoulOrb } from './items.js';
+import { Thorns, CrumblingPlatform } from './traps.js';
+
+if (location.protocol === 'file:') {
+  document.getElementById('filewarn').style.display = 'block';
+}
+
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const T = 32; // Tile 尺寸
+
+// ------------------------------------------------------------
+// 地圖：'#' = solid，'.' = 空。30 欄 × 18 列。
+// 地面在列 15–16（頂面 y=480），中央欄 12–16 是深坑（底部有荊棘），
+// 坑上覆蓋一座碎裂平台。
+// ------------------------------------------------------------
+const MAP_ROWS = [
+  '##############################',
+  '#............................#',
+  '#............................#',
+  '#.........####...............#',
+  '#............................#',
+  '#.....####..........####.....#',
+  '#............................#',
+  '#.....................####...#',
+  '#...####.....................#',
+  '#............................#',
+  '#..........####..............#',
+  '#............................#',
+  '#.####..................###..#',
+  '#............................#',
+  '#............................#',
+  '############.....#############',
+  '############.....#############',
+  '##############################',
+];
+const MAP_COLS = MAP_ROWS[0].length;
+const MAP_H = MAP_ROWS.length * T;
+
+function buildMapGrid() {
+  return MAP_ROWS.map(row => row.split('').map(ch => (ch === '#' ? 1 : 0)));
+}
+
+// ------------------------------------------------------------
+// 玩家（測試方塊：小騎士造型）
+// ------------------------------------------------------------
+const player = {
+  x: 0, y: 0, width: 22, height: 30,
+  vx: 0, vy: 0,
+  facing: 1,
+  onGround: false,
+  coyote: 0,
+  jumpBuffer: 0,
+  attackTimer: 0,
+  attackCooldown: 0,
+  attackType: null,       // 'slash' | 'downslash'
+  hitSet: new Set(),
+  invuln: 0,
+  headBumpTimer: 0, // 頭頂撞擊計時（供 SoulTotem 頂撞偵測）
+  hp: 5, maxHp: 5,
+  dead: false,
+  getBounds() { return { x: this.x, y: this.y, width: this.width, height: this.height }; },
+  get velocity() { return { x: this.vx, y: this.vy }; },
+  get isAttacking() { return this.attackTimer > 0; },
+};
+
+// ------------------------------------------------------------
+// 世界建構
+// ------------------------------------------------------------
+let world;
+
+function buildWorld() {
+  const groundY = 15 * T; // 480：地面頂面
+  world = {
+    mapGrid: buildMapGrid(),
+    entities: [],
+    geo: 0,
+    abilities: [],
+    messages: [],
+    particles: [],
+    time: 0,
+  };
+  const e = world.entities;
+
+  // 怪物
+  e.push(new Crawlid(5 * T, groundY - 20));                 // 地面巡邏蟲
+  e.push(new Vengefly(14 * T, 8 * T));                      // 懸浮飛行怪（坑上空）
+  e.push(new HuskGuard(24 * T + 8, 12 * T - 40));           // 菁英衝鋒怪（右上平台）
+
+  // 道具
+  e.push(new SoulTotem(9 * T, groundY - 42));               // 靈魂圖騰
+  e.push(new AbilityRelic(11 * T + 5, 3 * T - 26, { ability: 'wall_climb', label: '蹬牆跳' }));
+
+  // 陷阱
+  e.push(new Thorns(12 * T, 17 * T - 18, { width: 5 * T, height: 18 })); // 坑底荊棘
+  e.push(new CrumblingPlatform(12 * T, groundY, { width: 5 * T, height: 16 })); // 坑上碎裂平台
+
+  // Geo（靜置於地面與平台上，掉落後會彈跳）
+  for (const [gx, gy] of [
+    [4 * T, groundY - 14], [7 * T, groundY - 14],
+    [19 * T, groundY - 14], [22 * T, groundY - 14],
+    [12 * T, 10 * T - 14],
+  ]) {
+    e.push(new Geo(gx, gy, { vx: 0, vy: 0 }));
+  }
+
+  // 玩家重置
+  player.x = 2 * T;
+  player.y = groundY - player.height;
+  player.vx = 0; player.vy = 0;
+  player.hp = player.maxHp;
+  player.dead = false;
+  player.invuln = 0;
+  player.attackTimer = 0;
+  player.attackCooldown = 0;
+  player.facing = 1;
+}
+
+// ------------------------------------------------------------
+// 輸入
+// ------------------------------------------------------------
+const keys = new Set();
+
+addEventListener('keydown', e => {
+  if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space'].includes(e.code)) {
+    e.preventDefault();
+  }
+  if (e.repeat) return;
+  keys.add(e.code);
+  if (e.code === 'KeyJ') queueAttack();
+  if (e.code === 'KeyR') { buildWorld(); message('沙盒已重置'); }
+  if (e.code === 'Space' || e.code === 'KeyZ') player.jumpBuffer = 0.12;
+});
+addEventListener('keyup', e => {
+  keys.delete(e.code);
+  // 放開跳躍鍵截斷速度（可變跳躍高度）
+  if ((e.code === 'Space' || e.code === 'KeyZ') && player.vy < -150) player.vy = -150;
+});
+addEventListener('blur', () => keys.clear());
+
+// ------------------------------------------------------------
+// 攻擊：地面橫向斬 / 空中下劈
+// ------------------------------------------------------------
+function queueAttack() {
+  if (player.dead || player.attackCooldown > 0) return;
+  if (player.onGround) {
+    player.attackType = 'slash';
+    player.attackTimer = 0.15;
+    player.attackCooldown = 0.28;
+  } else {
+    player.attackType = 'downslash';
+    player.attackTimer = 0.25;
+    player.attackCooldown = 0.35;
+    player.vy = 520; // 下劈推進
+  }
+  player.hitSet = new Set();
+}
+
+function attackHitbox() {
+  if (player.attackTimer <= 0) return null;
+  if (player.attackType === 'slash') {
+    return {
+      x: player.facing > 0 ? player.x + player.width : player.x - 30,
+      y: player.y + 2, width: 30, height: 26,
+    };
+  }
+  return { x: player.x - 2, y: player.y + player.height, width: 26, height: 28 };
+}
+
+function rectsOverlap(a, b) {
+  return a.x < b.x + b.width && a.x + a.width > b.x &&
+         a.y < b.y + b.height && a.y + a.height > b.y;
+}
+
+// ------------------------------------------------------------
+// 物理與碰撞（軸向分離：先 X 後 Y）
+// ------------------------------------------------------------
+function solidAt(col, row) {
+  if (col < 0 || col >= MAP_COLS) return true;   // 側邊牆
+  if (row < 0) return false;
+  if (row >= MAP_ROWS.length) return true;        // 底部
+  return !!world.mapGrid[row][col];
+}
+
+function resolveTiles(axis) {
+  const p = player;
+  let guard = 0;
+  while (guard++ < 4) {
+    const col0 = Math.floor(p.x / T);
+    const col1 = Math.floor((p.x + p.width - 0.01) / T);
+    const row0 = Math.floor(p.y / T);
+    const row1 = Math.floor((p.y + p.height - 0.01) / T);
+    let hit = false;
+    for (let r = row0; r <= row1 && !hit; r++) {
+      for (let c = col0; c <= col1 && !hit; c++) {
+        if (!solidAt(c, r)) continue;
+        if (axis === 'x') {
+          if (p.vx > 0) p.x = c * T - p.width;
+          else if (p.vx < 0) p.x = (c + 1) * T;
+          p.vx = 0;
+        } else {
+          if (p.vy > 0) { p.y = r * T - p.height; p.onGround = true; }
+          else if (p.vy < 0) { p.y = (r + 1) * T; p.headBumpTimer = 0.2; }
+          p.vy = 0;
+        }
+        hit = true;
+      }
+    }
+    if (!hit) break;
+  }
+}
+
+function solidEntities() {
+  return world.entities.filter(e => {
+    if (e instanceof CrumblingPlatform) return e.isSolid();
+    if (e instanceof SoulTotem) return e.solid;
+    return false;
+  });
+}
+
+function resolveEntities(axis) {
+  const p = player;
+  for (const ent of solidEntities()) {
+    const b = ent.getBounds();
+    if (!rectsOverlap(p.getBounds(), b)) continue;
+    if (axis === 'x') {
+      if (p.vx > 0) p.x = b.x - p.width;
+      else if (p.vx < 0) p.x = b.x + b.width;
+      p.vx = 0;
+    } else {
+      if (p.vy > 0) { p.y = b.y - p.height; p.onGround = true; }
+      else if (p.vy < 0) { p.y = b.y + b.height; p.headBumpTimer = 0.2; }
+      p.vy = 0;
+    }
+  }
+}
+
+function updatePlayer(dt) {
+  if (player.dead) return;
+
+  const left = keys.has('ArrowLeft') || keys.has('KeyA');
+  const right = keys.has('ArrowRight') || keys.has('KeyD');
+  const target = (right ? 1 : 0) - (left ? 1 : 0);
+  player.vx = target * 220;
+  if (target !== 0) player.facing = target;
+
+  player.vy += 1150 * dt;
+  if (player.vy > 700) player.vy = 700;
+
+  player.coyote = player.onGround ? 0.1 : Math.max(0, player.coyote - dt);
+  player.jumpBuffer = Math.max(0, player.jumpBuffer - dt);
+  if (player.jumpBuffer > 0 && player.coyote > 0) {
+    player.vy = -430;
+    player.jumpBuffer = 0;
+    player.coyote = 0;
+    spawnParticles(player.x + player.width / 2, player.y + player.height, 6, '#8fa3b8', 60);
+  }
+
+  player.x += player.vx * dt;
+  resolveTiles('x');
+  resolveEntities('x');
+
+  player.y += player.vy * dt;
+  player.onGround = false;
+  resolveTiles('y');
+  resolveEntities('y');
+
+  player.attackTimer = Math.max(0, player.attackTimer - dt);
+  player.attackCooldown = Math.max(0, player.attackCooldown - dt);
+  player.invuln = Math.max(0, player.invuln - dt);
+  player.headBumpTimer = Math.max(0, player.headBumpTimer - dt);
+
+  if (player.y > MAP_H + 100) killPlayer();
+}
+
+function updateAttacks() {
+  const hb = attackHitbox();
+  if (!hb) return;
+  for (const ent of world.entities) {
+    if (player.hitSet.has(ent)) continue;
+    if (typeof ent.takeDamage === 'function' && !ent.isDead) {
+      if (rectsOverlap(hb, ent.getBounds())) {
+        player.hitSet.add(ent);
+        const died = ent.takeDamage(1);
+        spawnParticles(ent.x + ent.width / 2, ent.y + ent.height / 2, 8, '#c9b7ff', 120);
+        if (died) {
+          for (let i = 0; i < (ent.dropGeo ?? 0); i++) {
+            world.entities.push(new Geo(ent.x + ent.width / 2 - 7, ent.y, {}));
+          }
+          message(`擊破 ${ent.constructor.name}，掉落 Geo ×${ent.dropGeo ?? 0}`);
+        }
+      }
+    } else if (ent instanceof SoulTotem && !ent.burst) {
+      if (rectsOverlap(hb, ent.getBounds())) {
+        player.hitSet.add(ent);
+        ent.hit();
+        message('圖騰被擊碎！Geo 與靈魂球噴出');
+      }
+    }
+  }
+}
+
+// ------------------------------------------------------------
+// 事件處理：onCollide 回傳的事件物件
+// ------------------------------------------------------------
+function handleEvent(ev) {
+  if (!ev) return;
+  if (ev.geoGained) {
+    world.geo += ev.geoGained;
+    spawnParticles(player.x + player.width / 2, player.y, 8, '#ffd76a', 90);
+  }
+  if (ev.heal) {
+    player.hp = Math.min(player.maxHp, player.hp + ev.heal);
+    spawnParticles(player.x + player.width / 2, player.y, 10, '#bfe6ff', 90);
+    message(`靈魂治療 +${ev.heal}`);
+  }
+  if (ev.hurtPlayer) damagePlayer();
+  if (ev.bouncePlayer) player.vy = -320;
+  if (ev.abilityGained) {
+    if (!world.abilities.includes(ev.abilityGained)) {
+      world.abilities.push(ev.abilityGained);
+      message(`獲得能力徽章：${ev.label ?? ev.abilityGained}`);
+    }
+  }
+}
+
+function damagePlayer() {
+  if (player.invuln > 0 || player.dead) return;
+  player.hp--;
+  player.invuln = 1.2;
+  player.vy = -220;
+  player.vx = player.facing * -180;
+  spawnParticles(player.x + player.width / 2, player.y + player.height / 2, 12, '#ff6a6a', 140);
+  if (player.hp <= 0) killPlayer();
+}
+
+function killPlayer() {
+  if (player.dead) return;
+  player.dead = true;
+  player.hp = 0;
+  message('你死了 — 按 R 重置');
+}
+
+// ------------------------------------------------------------
+// 粒子與訊息
+// ------------------------------------------------------------
+function spawnParticles(x, y, count, color, speed) {
+  for (let i = 0; i < count; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const s = speed * (0.4 + Math.random() * 0.6);
+    world.particles.push({
+      x, y,
+      vx: Math.cos(a) * s,
+      vy: Math.sin(a) * s - 40,
+      life: 0.5 + Math.random() * 0.4,
+      maxLife: 0.9,
+      color,
+      size: 2 + Math.random() * 3,
+    });
+  }
+}
+
+function updateParticles(dt) {
+  for (const p of world.particles) {
+    p.vy += 500 * dt;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.life -= dt;
+  }
+  world.particles = world.particles.filter(p => p.life > 0);
+}
+
+function message(text) {
+  world.messages.push({ text, life: 3 });
+  if (world.messages.length > 4) world.messages.shift();
+}
+
+function updateMessages(dt) {
+  for (const m of world.messages) m.life -= dt;
+  world.messages = world.messages.filter(m => m.life > 0);
+}
+
+// ------------------------------------------------------------
+// 繪製：洞穴風格背景（離屏快取）
+// ------------------------------------------------------------
+const bgCanvas = document.createElement('canvas');
+bgCanvas.width = 960;
+bgCanvas.height = 576;
+
+function buildBackground() {
+  const b = bgCanvas.getContext('2d');
+  // 深藍黑漸層
+  const grad = b.createLinearGradient(0, 0, 0, 576);
+  grad.addColorStop(0, '#131a26');
+  grad.addColorStop(0.6, '#0c111b');
+  grad.addColorStop(1, '#070a10');
+  b.fillStyle = grad;
+  b.fillRect(0, 0, 960, 576);
+
+  // 遠層岩壁剪影
+  b.fillStyle = 'rgba(30,40,58,0.55)';
+  for (let i = 0; i < 14; i++) {
+    const rx = (i * 173) % 960;
+    const rw = 60 + (i * 37) % 90;
+    const rh = 120 + (i * 53) % 160;
+    b.beginPath();
+    b.moveTo(rx, 576);
+    b.quadraticCurveTo(rx + rw / 2, 576 - rh, rx + rw, 576);
+    b.fill();
+  }
+  // 鐘乳石（由上垂下）
+  b.fillStyle = 'rgba(24,32,46,0.7)';
+  for (let i = 0; i < 12; i++) {
+    const sx = (i * 211 + 40) % 960;
+    const sw = 14 + (i * 13) % 18;
+    const sh = 40 + (i * 29) % 80;
+    b.beginPath();
+    b.moveTo(sx, 0);
+    b.lineTo(sx + sw / 2, sh);
+    b.lineTo(sx + sw, 0);
+    b.fill();
+  }
+  // 微光塵點
+  b.fillStyle = 'rgba(140,170,220,0.12)';
+  for (let i = 0; i < 60; i++) {
+    const dx = (i * 331) % 960;
+    const dy = (i * 197) % 576;
+    b.fillRect(dx, dy, 2, 2);
+  }
+}
+
+function drawTiles() {
+  const g = world.mapGrid;
+  for (let r = 0; r < MAP_ROWS.length; r++) {
+    for (let c = 0; c < MAP_COLS; c++) {
+      if (!g[r][c]) continue;
+      const x = c * T, y = r * T;
+      ctx.fillStyle = '#2a3140';
+      ctx.fillRect(x, y, T, T);
+      // 頂面受光（若上方是空的）
+      if (r === 0 || !g[r - 1][c]) {
+        ctx.fillStyle = '#46536b';
+        ctx.fillRect(x, y, T, 4);
+        ctx.fillStyle = 'rgba(140,170,220,0.15)';
+        ctx.fillRect(x, y + 4, T, 2);
+      }
+      // 石紋
+      ctx.strokeStyle = 'rgba(0,0,0,0.25)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x + 0.5, y + 0.5, T - 1, T - 1);
+    }
+  }
+}
+
+function drawPlayer() {
+  if (player.dead) return;
+  // 無敵閃爍
+  if (player.invuln > 0 && Math.floor(player.invuln * 12) % 2 === 0) return;
+
+  const { x, y, width, height } = player;
+  ctx.save();
+
+  // 身體（深色）
+  ctx.fillStyle = '#1c222e';
+  ctx.beginPath();
+  ctx.ellipse(x + width / 2, y + height * 0.65, width / 2 - 2, height * 0.38, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 頭部（白色，帶兩隻角）
+  ctx.fillStyle = '#e8ecf2';
+  ctx.beginPath();
+  ctx.ellipse(x + width / 2, y + 9, 9, 8, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // 角
+  ctx.beginPath();
+  ctx.moveTo(x + 3, y + 8);
+  ctx.lineTo(x + 1, y - 4);
+  ctx.lineTo(x + 8, y + 4);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(x + width - 3, y + 8);
+  ctx.lineTo(x + width - 1, y - 4);
+  ctx.lineTo(x + width - 8, y + 4);
+  ctx.closePath();
+  ctx.fill();
+
+  // 眼（黑色橢圓，朝向）
+  ctx.fillStyle = '#0a0d12';
+  ctx.beginPath();
+  ctx.ellipse(x + width / 2 + player.facing * 2, y + 10, 2.5, 4, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 揮劍特效
+  if (player.attackTimer > 0) {
+    const hb = attackHitbox();
+    if (hb) {
+      const alpha = Math.min(1, player.attackTimer * 8);
+      if (player.attackType === 'slash') {
+        ctx.strokeStyle = `rgba(220,235,255,${alpha * 0.9})`;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        const cx = player.facing > 0 ? x + width + 4 : x - 4;
+        ctx.arc(cx, y + height / 2, 20, -Math.PI / 2.4, Math.PI / 2.4, player.facing < 0);
+        ctx.stroke();
+      } else {
+        ctx.strokeStyle = `rgba(220,235,255,${alpha * 0.9})`;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(x + width / 2, y + height + 4, 18, Math.PI / 6, Math.PI - Math.PI / 6);
+        ctx.stroke();
+      }
+    }
+  }
+
+  ctx.restore();
+}
+
+function drawStateLabels() {
+  ctx.save();
+  ctx.font = '10px monospace';
+  ctx.textAlign = 'center';
+  for (const ent of world.entities) {
+    let label = null;
+    if (ent instanceof Crawlid) label = 'Crawlid:PATROL';
+    else if (ent instanceof Vengefly) label = `Vengefly:${ent.state}`;
+    else if (ent instanceof HuskGuard) {
+      label = `HuskGuard:${ent.state} ${ent.stateTimer.toFixed(1)}s`;
+    }
+    if (!label) continue;
+    const b = ent.getBounds();
+    ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    ctx.fillRect(b.x + b.width / 2 - 52, b.y - 22, 104, 13);
+    ctx.fillStyle = '#9fe8ff';
+    ctx.fillText(label, b.x + b.width / 2, b.y - 12);
+
+    // HuskGuard 血條
+    if (ent instanceof HuskGuard) {
+      ctx.fillStyle = 'rgba(0,0,0,0.5)';
+      ctx.fillRect(b.x, b.y - 8, b.width, 4);
+      ctx.fillStyle = '#c96a6a';
+      ctx.fillRect(b.x, b.y - 8, b.width * (ent.hp / ent.maxHp), 4);
+    }
+  }
+  ctx.restore();
+}
+
+function drawHUD() {
+  ctx.save();
+  // HP 面具
+  for (let i = 0; i < player.maxHp; i++) {
+    const mx = 14 + i * 26;
+    ctx.fillStyle = i < player.hp ? '#e8ecf2' : 'rgba(90,100,115,0.4)';
+    ctx.beginPath();
+    ctx.ellipse(mx + 9, 18, 9, 8, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(mx + 2, 14); ctx.lineTo(mx, 6); ctx.lineTo(mx + 7, 11);
+    ctx.moveTo(mx + 16, 14); ctx.lineTo(mx + 18, 6); ctx.lineTo(mx + 11, 11);
+    ctx.fill();
+  }
+  // Geo
+  ctx.fillStyle = '#ffd76a';
+  ctx.beginPath();
+  ctx.arc(22, 44, 7, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#b8912f';
+  ctx.beginPath();
+  ctx.moveTo(22, 40); ctx.lineTo(25, 44); ctx.lineTo(22, 48); ctx.lineTo(19, 44);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#e8ecf2';
+  ctx.font = 'bold 15px monospace';
+  ctx.textAlign = 'left';
+  ctx.fillText(`× ${world.geo}`, 36, 49);
+
+  // 能力徽章
+  let ax = 120;
+  for (const ab of world.abilities) {
+    ctx.fillStyle = '#e8c76a';
+    ctx.beginPath();
+    ctx.moveTo(ax + 10, 36); ctx.lineTo(ax + 20, 46); ctx.lineTo(ax + 10, 56); ctx.lineTo(ax, 46);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#9fb3c8';
+    ctx.font = '11px sans-serif';
+    ctx.fillText(ab, ax + 26, 50);
+    ax += 26 + ctx.measureText(ab).width + 16;
+  }
+
+  // 訊息（左下）
+  ctx.font = '13px sans-serif';
+  let my = 576 - 16;
+  for (const m of world.messages) {
+    ctx.fillStyle = `rgba(207,214,228,${Math.min(1, m.life)})`;
+    ctx.fillText(m.text, 14, my);
+    my -= 18;
+  }
+
+  // 死亡覆蓋層
+  if (player.dead) {
+    ctx.fillStyle = 'rgba(5,8,12,0.72)';
+    ctx.fillRect(0, 0, 960, 576);
+    ctx.fillStyle = '#e8ecf2';
+    ctx.font = 'bold 30px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('靈魂消散……', 480, 260);
+    ctx.font = '16px sans-serif';
+    ctx.fillStyle = '#9fb3c8';
+    ctx.fillText('按 R 重置沙盒', 480, 300);
+    ctx.textAlign = 'left';
+  }
+  ctx.restore();
+}
+
+function render() {
+  ctx.clearRect(0, 0, 960, 576);
+  ctx.drawImage(bgCanvas, 0, 0);
+  drawTiles();
+  for (const ent of world.entities) ent.draw(ctx);
+  drawPlayer();
+  // 粒子
+  for (const p of world.particles) {
+    ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
+    ctx.fillStyle = p.color;
+    ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+  }
+  ctx.globalAlpha = 1;
+  drawStateLabels();
+  drawHUD();
+}
+
+// ------------------------------------------------------------
+// 主迴圈
+// ------------------------------------------------------------
+function update(dt) {
+  world.time += dt;
+  updatePlayer(dt);
+  if (!player.dead) updateAttacks();
+
+  for (const ent of world.entities) {
+    ent.update(dt, world.mapGrid, player);
+    if (typeof ent.drainSpawns === 'function') {
+      for (const s of ent.drainSpawns()) world.entities.push(s);
+    }
+  }
+
+  // 移除死亡怪物與已收集道具
+  world.entities = world.entities.filter(e =>
+    !(e.isDead === true) && !(e.collected === true));
+
+  if (!player.dead) {
+    for (const ent of world.entities) {
+      const ev = ent.onCollide(player);
+      if (ev && ev.hurtPlayer) {
+        (window.__dmgLog = window.__dmgLog || []).push({
+          t: +world.time.toFixed(2), src: ent.constructor.name,
+          px: Math.round(player.x), py: Math.round(player.y), hp: player.hp,
+        });
+      }
+      handleEvent(ev);
+    }
+  }
+
+  updateParticles(dt);
+  updateMessages(dt);
+}
+
+let last = performance.now();
+let paused = false; // 除錯用：暫停 rAF 驅動的模擬，改用 __sandbox.step 手動推進
+function frame(now) {
+  let dt = (now - last) / 1000;
+  last = now;
+  dt = Math.min(dt, 1 / 30); // 防止跳幀導致穿透
+  if (!paused) {
+    try { update(dt); render(); }
+    catch (err) { console.error('frame error:', err); }
+  }
+  requestAnimationFrame(frame);
+}
+
+buildBackground();
+buildWorld();
+message('歡迎來到 Member B 實體沙盒');
+requestAnimationFrame(frame);
+
+// 除錯／自動化測試鉤子（僅供沙盒使用，不影響模組隔離）
+window.__sandbox = {
+  get player() { return player; },
+  get world() { return world; },
+  queueAttack,
+  buildWorld,
+  message,
+  setPaused(p) { paused = p; last = performance.now(); },
+  step(dt = 1 / 60, frames = 1) {
+    for (let i = 0; i < frames; i++) update(dt);
+    render();
+  },
+};
+</script>
+</body>
+</html>
