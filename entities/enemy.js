@@ -327,44 +327,92 @@ export class PatrolCrawler extends Enemy {
         ctx.translate(-(x + w / 2), -(y + h));
       }
     }
-    // 瑪利歐風栗子蟲：棕色圓頂身體 + 兩隻大腳 + 怒眼
-    const step = Math.sin(this.walkT) * 2;
-    // 腳
-    ctx.fillStyle = '#7a3b12';
-    ctx.beginPath();
-    ctx.ellipse(x + w * 0.28, y + h - 2 + step, 7, 4, 0, 0, Math.PI * 2);
-    ctx.ellipse(x + w * 0.72, y + h - 2 - step, 7, 4, 0, 0, Math.PI * 2);
-    ctx.fill();
-    // 身體
-    ctx.fillStyle = '#b5651d';
-    ctx.beginPath();
-    ctx.ellipse(x + w / 2, y + h * 0.55, w / 2, h * 0.52, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#8a4a12';
-    ctx.beginPath();
-    ctx.ellipse(x + w / 2, y + h * 0.72, w * 0.42, h * 0.3, 0, 0, Math.PI * 2);
-    ctx.fill();
-    // 眼（朝 facing 方向）
-    const ex = x + w / 2 + this.facing * 4;
-    ctx.fillStyle = '#ffffff';
-    ctx.beginPath();
-    ctx.ellipse(ex - 4, y + h * 0.42, 3.4, 4.4, 0, 0, Math.PI * 2);
-    ctx.ellipse(ex + 4, y + h * 0.42, 3.4, 4.4, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#1a1a1a';
-    ctx.beginPath();
-    ctx.arc(ex - 4 + this.facing, y + h * 0.46, 1.7, 0, Math.PI * 2);
-    ctx.arc(ex + 4 + this.facing, y + h * 0.46, 1.7, 0, Math.PI * 2);
-    ctx.fill();
-    // 怒眉
-    ctx.strokeStyle = '#3d2008';
+    // HK 風巡邏蟲：深棕灰幾丁質尖刺殼 + 發光白眼 + 深色腹部 + 多隻關節腳
+    const f = this.facing;
+    const cx = x + w / 2;
+    // 受擊壓扁：hitFlash 期間輕微擠壓
+    if (!this.dead && this.hitFlash > 0) {
+      const k = Math.min(1, this.hitFlash / 0.15);
+      ctx.translate(x + w / 2, y + h);
+      ctx.scale(1 + 0.1 * k, 1 - 0.14 * k);
+      ctx.translate(-(x + w / 2), -(y + h));
+    }
+    // 轉頭微步：轉向冷卻期間頭部輕微調整偏移
+    const headAdj = this.turnCooldown > 0
+      ? f * 2.2 * Math.sin((0.2 - this.turnCooldown) * 32) : 0;
+
+    // ---- 關節腳（三對、交替擺動）----
+    ctx.strokeStyle = '#241d15';
     ctx.lineWidth = 2;
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 3; i++) {
+      const lx = x + 6 + i * ((w - 12) / 2);
+      const ph = this.walkT + i * (Math.PI * 2 / 3);
+      const swing = Math.sin(ph) * 3;
+      const lift = Math.max(0, Math.cos(ph)) * 1.8;
+      const hipY = y + h - 9;
+      ctx.beginPath();
+      ctx.moveTo(lx, hipY);
+      ctx.lineTo(lx + swing * 0.4, hipY + 4);   // 膝蓋
+      ctx.lineTo(lx + swing, y + h - 1 - lift); // 腳尖
+      ctx.stroke();
+    }
+
+    // ---- 深色腹部 ----
+    ctx.fillStyle = '#221a12';
     ctx.beginPath();
-    ctx.moveTo(ex - 8, y + h * 0.28);
-    ctx.lineTo(ex - 1, y + h * 0.36);
-    ctx.moveTo(ex + 8, y + h * 0.28);
-    ctx.lineTo(ex + 1, y + h * 0.36);
+    ctx.ellipse(cx, y + h * 0.74, w * 0.42, h * 0.24, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // ---- 幾丁質殼（深棕/灰圓頂 + 頂緣尖刺）----
+    const grad = ctx.createLinearGradient(0, y, 0, y + h);
+    grad.addColorStop(0, '#4d3e2c');
+    grad.addColorStop(1, '#30271c');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.ellipse(cx, y + h * 0.5, w * 0.5, h * 0.44, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // 殼尖刺
+    ctx.fillStyle = '#241d15';
+    for (let i = -2; i <= 2; i++) {
+      const off = i * (w * 0.19);
+      const sy = y + h * 0.5 -
+        Math.sqrt(Math.max(0, 1 - (off / (w * 0.5)) ** 2)) * h * 0.44;
+      ctx.beginPath();
+      ctx.moveTo(cx + off - 2.4, sy + 2);
+      ctx.lineTo(cx + off, sy - 4.5);
+      ctx.lineTo(cx + off + 2.4, sy + 2);
+      ctx.closePath();
+      ctx.fill();
+    }
+    // 殼緣高光
+    ctx.strokeStyle = 'rgba(130,108,80,0.55)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.ellipse(cx, y + h * 0.5, w * 0.5, h * 0.44, 0, Math.PI * 1.1, Math.PI * 1.9);
     ctx.stroke();
+
+    // ---- 頭部（含轉頭微步）----
+    const hx = cx + f * (w * 0.3) + headAdj;
+    const hy = y + h * 0.52;
+    ctx.fillStyle = '#3a2f22';
+    ctx.beginPath();
+    ctx.ellipse(hx, hy, 6.5, 5.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // ---- 發光白眼 ----
+    ctx.save();
+    ctx.shadowColor = 'rgba(255,255,235,0.95)';
+    ctx.shadowBlur = 6;
+    ctx.fillStyle = '#fffef2';
+    ctx.beginPath();
+    ctx.ellipse(hx + f * 1.2, hy - 1, 2.1, 2.7, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(hx + f * 4.8, hy - 0.4, 1.5, 2.1, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
     ctx.restore();
     this.drawFlash(ctx);
   }
@@ -435,45 +483,107 @@ export class WingedFlyer extends Enemy {
         ctx.translate(-(x + w / 2), -(y + h / 2));
       }
     }
-    const flap = Math.sin(this.t * 6) * 0.7;
-    // 翅膀（身後兩片，扇動）
-    ctx.fillStyle = 'rgba(190,205,225,0.85)';
+    // HK 風節肢飛行怪：深色甲殼 + 橙紅複眼 + 半透明脈絡翅膀
+    const cx = x + w / 2, cy = y + h / 2;
+    const chasing = this.state === 'CHASE' && !this.dead;
+
+    // ---- 淡空氣殘影（CHASE 俯衝時）----
+    if (chasing) {
+      const sp = Math.hypot(this.vx, this.vy) || 1;
+      for (let i = 1; i <= 3; i++) {
+        ctx.fillStyle = `rgba(160,130,100,${0.14 / i})`;
+        ctx.beginPath();
+        ctx.arc(cx - this.vx / sp * i * 8, cy - this.vy / sp * i * 8,
+          Math.max(1, 5.5 - i * 1.2), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // ---- CHASE 前傾：機身朝速度方向傾斜 ----
+    if (chasing) {
+      const tilt = Math.max(-0.45, Math.min(0.45, this.vx / 300));
+      ctx.translate(cx, cy);
+      ctx.rotate(tilt);
+      ctx.translate(-cx, -cy);
+    }
+
+    // ---- 半透明脈絡翅膀（高頻扇動）----
+    const flap = Math.sin(this.t * 12) * 0.85;
     for (const s of [-1, 1]) {
       ctx.save();
-      ctx.translate(x + w / 2 + s * (w / 2 - 2), y + h * 0.35);
-      ctx.rotate(s * (0.5 + flap));
+      ctx.translate(cx + s * (w / 2 - 3), y + h * 0.32);
+      ctx.rotate(s * (0.35 + flap));
+      ctx.fillStyle = 'rgba(205,195,175,0.30)';
       ctx.beginPath();
-      ctx.ellipse(s * 8, 0, 10, 5, 0, 0, Math.PI * 2);
+      ctx.ellipse(s * 9, -1.5, 11, 5.5, s * 0.35, 0, Math.PI * 2);
       ctx.fill();
+      // 翅脈
+      ctx.strokeStyle = 'rgba(225,215,195,0.55)';
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.moveTo(s * 1, 0);
+      ctx.lineTo(s * 17, -4);
+      ctx.moveTo(s * 4, -0.5);
+      ctx.lineTo(s * 14, -6);
+      ctx.moveTo(s * 4, 0.5);
+      ctx.lineTo(s * 15, 2);
+      ctx.stroke();
       ctx.restore();
     }
-    // 身體（灰藍、空洞騎士蒼蠅感）
-    ctx.fillStyle = '#5a6b85';
+
+    // ---- 深色節肢身體 ----
+    ctx.fillStyle = '#2d2823';
     ctx.beginPath();
-    ctx.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx, cy, w / 2, h / 2, 0, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = '#41506a';
+    // 腹部節段
+    ctx.fillStyle = '#1f1b17';
     ctx.beginPath();
-    ctx.ellipse(x + w / 2, y + h * 0.68, w * 0.38, h * 0.3, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx - this.facing * 3, y + h * 0.66, w * 0.34, h * 0.26, 0, 0, Math.PI * 2);
     ctx.fill();
-    // 大眼
-    const ex = x + w / 2 + this.facing * 3;
-    ctx.fillStyle = '#f5f0e6';
+    // 甲殼高光
+    ctx.strokeStyle = 'rgba(95,85,72,0.6)';
+    ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.ellipse(ex, y + h * 0.4, 6, 6.5, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx, cy, w / 2, h / 2, 0, Math.PI * 1.1, Math.PI * 1.9);
+    ctx.stroke();
+
+    // ---- 發光橙紅複眼 ----
+    const ex = cx + this.facing * (w * 0.26);
+    const ey = y + h * 0.38;
+    ctx.save();
+    ctx.shadowColor = 'rgba(255,90,30,0.95)';
+    ctx.shadowBlur = 7;
+    ctx.fillStyle = '#ff5a1e';
+    ctx.beginPath();
+    ctx.ellipse(ex, ey, 3.2, 3.7, 0, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = '#141414';
+    ctx.restore();
+    // 複眼點綴
+    ctx.fillStyle = 'rgba(255,195,125,0.85)';
     ctx.beginPath();
-    ctx.arc(ex + this.facing * 1.5, y + h * 0.44, 2.6, 0, Math.PI * 2);
+    ctx.arc(ex - 1, ey - 1.2, 0.9, 0, Math.PI * 2);
+    ctx.arc(ex + 1.1, ey + 0.9, 0.7, 0, Math.PI * 2);
     ctx.fill();
-    // 小口器
-    ctx.fillStyle = '#2c3550';
+    // 第二顆小眼
+    ctx.save();
+    ctx.shadowColor = 'rgba(255,90,30,0.7)';
+    ctx.shadowBlur = 4;
+    ctx.fillStyle = '#e04a16';
     ctx.beginPath();
-    ctx.moveTo(ex - 3, y + h * 0.72);
-    ctx.lineTo(ex + 3, y + h * 0.72);
-    ctx.lineTo(ex, y + h * 0.88);
+    ctx.ellipse(ex + this.facing * 4.6, ey + 0.6, 1.7, 2.1, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // ---- 口器 ----
+    ctx.fillStyle = '#171310';
+    ctx.beginPath();
+    ctx.moveTo(ex - 2.5, y + h * 0.64);
+    ctx.lineTo(ex + 2.5, y + h * 0.64);
+    ctx.lineTo(ex, y + h * 0.8);
     ctx.closePath();
     ctx.fill();
+
     ctx.restore();
     this.drawFlash(ctx);
   }
@@ -588,54 +698,191 @@ export class ShieldGuard extends Enemy {
         ctx.translate(-(x + w / 2), -(y + h));
       }
     }
-    // 重甲騎士：深灰身 + 頭盔 + 面前盾牌 + 紅色羽飾
+    // HK 風重甲衛：角盔 + 尖刺背甲 + 長矛 + 鐵盾；四狀態姿態
+    const f = this.facing;
+    const cx = x + w / 2;
+    const dazed = this.state === 'COOLDOWN';
+    const charging = this.state === 'CHARGE';
+    const droop = dazed ? 3 : 0; // 硬直：低頭姿態
+
+    // ---- 殘影拖尾（CHARGE 期間）----
+    if (charging) {
+      for (let i = 1; i <= 3; i++) {
+        ctx.save();
+        ctx.globalAlpha = 0.16 / i;
+        ctx.fillStyle = '#9aa3b5';
+        ctx.beginPath();
+        ctx.roundRect(x - f * i * 10, y + 6, w - 4, h - 8, 6);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    // ---- 腳 ----
     const step = this.state === 'PATROL' ? Math.sin(this.walkT * 2) * 1.5 : 0;
-    // 腳
+    ctx.fillStyle = '#2c303a';
+    ctx.fillRect(x + 7, y + h - 6 + step, 9, 6);
+    ctx.fillRect(x + w - 16, y + h - 6 - step, 9, 6);
+
+    // ---- 尖刺背甲（面向反側）----
+    const backX = f > 0 ? x + 3 : x + w - 3;
     ctx.fillStyle = '#3a3f4a';
-    ctx.fillRect(x + 6, y + h - 6 + step, 9, 6);
-    ctx.fillRect(x + w - 15, y + h - 6 - step, 9, 6);
-    // 身體
-    ctx.fillStyle = '#6b7280';
     ctx.beginPath();
-    ctx.roundRect(x + 4, y + 10, w - 8, h - 16, 6);
+    ctx.ellipse(backX, y + h * 0.52 + droop, 7, h * 0.32, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = '#565d6b';
+    for (let i = 0; i < 3; i++) {
+      const sy = y + h * 0.32 + i * h * 0.17 + droop;
+      ctx.beginPath();
+      ctx.moveTo(backX, sy - 3);
+      ctx.lineTo(backX - f * 8, sy);
+      ctx.lineTo(backX, sy + 3);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // ---- 長矛 ----
+    // CHARGE：前刺；COOLDOWN：插地；PATROL/TELEGRAPH：橫持
+    if (charging) {
+      const tipX = cx + f * (w / 2 + 20);
+      const sy2 = y + h * 0.48;
+      ctx.strokeStyle = '#7a5a30';
+      ctx.lineWidth = 2.5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(cx - f * 8, sy2);
+      ctx.lineTo(tipX, sy2);
+      ctx.stroke();
+      ctx.fillStyle = '#c8ccd4';
+      ctx.beginPath();
+      ctx.moveTo(tipX, sy2 - 4);
+      ctx.lineTo(tipX + f * 9, sy2);
+      ctx.lineTo(tipX, sy2 + 4);
+      ctx.closePath();
+      ctx.fill();
+    } else if (dazed) {
+      // 插地：矛身垂直、矛尖朝上
+      const px = cx + f * (w / 2 + 3);
+      ctx.strokeStyle = '#7a5a30';
+      ctx.lineWidth = 2.5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(px, y + h * 0.25);
+      ctx.lineTo(px, y + h + 3);
+      ctx.stroke();
+      ctx.fillStyle = '#c8ccd4';
+      ctx.beginPath();
+      ctx.moveTo(px - 3.5, y + h * 0.27);
+      ctx.lineTo(px + 3.5, y + h * 0.27);
+      ctx.lineTo(px, y + h * 0.27 - 8);
+      ctx.closePath();
+      ctx.fill();
+      // 疲勞蒸汽粒子（上升消散）
+      for (let i = 0; i < 4; i++) {
+        const ph = ((this.walkT * 0.32 + i * 0.27) % 1 + 1) % 1;
+        const sx2 = cx + Math.sin((ph * 4 + i) * 2.2) * 4 + (i - 1.5) * 6;
+        const sy3 = y - 2 - ph * 18;
+        ctx.fillStyle = `rgba(205,210,220,${0.38 * (1 - ph)})`;
+        ctx.beginPath();
+        ctx.arc(sx2, sy3, 1.8 + ph * 2.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else {
+      // 橫持於身前（PATROL 慢速持盾步 / TELEGRAPH 蓄力）
+      const sy2 = y + h * 0.5 + droop;
+      const gripX = cx + f * (w / 2 - 2);
+      ctx.strokeStyle = '#7a5a30';
+      ctx.lineWidth = 2.5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(gripX - f * 10, sy2 + 2);
+      ctx.lineTo(gripX + f * 16, sy2 - 2);
+      ctx.stroke();
+      ctx.fillStyle = '#c8ccd4';
+      ctx.beginPath();
+      ctx.moveTo(gripX + f * 16, sy2 - 6);
+      ctx.lineTo(gripX + f * 24, sy2 - 2);
+      ctx.lineTo(gripX + f * 15, sy2 + 2);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // ---- 身體（重甲）----
+    ctx.fillStyle = '#565d6b';
     ctx.beginPath();
-    ctx.roundRect(x + 4, y + h * 0.55, w - 8, h * 0.3, 4);
+    ctx.roundRect(x + 5, y + 13 + droop, w - 10, h - 19, 6);
     ctx.fill();
-    // 頭盔
+    // 裝甲板線
+    ctx.strokeStyle = '#454b58';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(x + 7, y + h * 0.58 + droop);
+    ctx.lineTo(x + w - 7, y + h * 0.58 + droop);
+    ctx.moveTo(x + 7, y + h * 0.75 + droop);
+    ctx.lineTo(x + w - 7, y + h * 0.75 + droop);
+    ctx.stroke();
+
+    // ---- 角盔 ----
+    const hy = y + droop;
+    ctx.fillStyle = '#6b7280';
+    ctx.beginPath();
+    ctx.roundRect(x + 8, hy, w - 16, 15, 5);
+    ctx.fill();
+    // 盔角（兩隻、向上外彎）
+    ctx.fillStyle = '#8a93a5';
+    for (const s of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(cx + s * (w / 2 - 9), hy + 5);
+      ctx.quadraticCurveTo(cx + s * (w / 2 - 1), hy - 4, cx + s * (w / 2 - 4), hy - 10);
+      ctx.quadraticCurveTo(cx + s * (w / 2 - 9), hy - 4, cx + s * (w / 2 - 12), hy + 2);
+      ctx.closePath();
+      ctx.fill();
+    }
+    // 盔縫（眼縫）：TELEGRAPH 琥珀色高頻閃爍
+    const slitY = hy + 6.5;
+    if (this.state === 'TELEGRAPH') {
+      const on = Math.floor(this.stateT * 16) % 2 === 0;
+      ctx.save();
+      ctx.shadowColor = 'rgba(255,180,60,0.95)';
+      ctx.shadowBlur = on ? 9 : 4;
+      ctx.fillStyle = on ? '#ffb43c' : '#8a5a16';
+      ctx.fillRect(x + 11, slitY, w - 22, 3.5);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = '#14161c';
+      ctx.fillRect(x + 11, slitY, w - 22, 3.5);
+      if (!dazed) {
+        // 縫內微弱眼光
+        ctx.fillStyle = 'rgba(255,210,120,0.55)';
+        ctx.fillRect(cx + f * 4 - 2, slitY + 0.8, 4, 2);
+      }
+    }
+
+    // ---- 鐵盾（CHARGE 時前推）----
+    const adv = charging ? 7 : 0;
+    const sx = f > 0 ? x + w - 5 + adv : x - 4 - adv;
     ctx.fillStyle = '#7d8494';
     ctx.beginPath();
-    ctx.roundRect(x + 8, y, w - 16, 14, 5);
-    ctx.fill();
-    ctx.fillStyle = '#14161c'; // 面罩縫
-    ctx.fillRect(x + 10, y + 6, w - 20, 3.5);
-    // 紅羽飾
-    ctx.fillStyle = '#c0392b';
-    ctx.beginPath();
-    ctx.moveTo(x + w / 2 - 3, y - 6);
-    ctx.quadraticCurveTo(x + w / 2, y - 12, x + w / 2 + 5, y - 5);
-    ctx.lineTo(x + w / 2 + 2, y + 1);
-    ctx.closePath();
-    ctx.fill();
-    // 盾牌（面向方向）
-    const sx = this.facing > 0 ? x + w - 6 : x - 2;
-    ctx.fillStyle = this.state === 'TELEGRAPH' ? '#e8e8f0' : '#9aa3b5';
-    ctx.beginPath();
-    ctx.roundRect(sx, y + 8, 8, h - 18, 3);
+    ctx.roundRect(sx, y + 11 + droop, 9, h - 21, 3);
     ctx.fill();
     ctx.strokeStyle = '#4a5160';
     ctx.lineWidth = 1.5;
-    ctx.strokeRect(sx + 1.5, y + 10, 5, h - 22);
-    // 狀態提示：蓄力時頭頂驚嘆號
-    if (this.state === 'TELEGRAPH') {
-      ctx.fillStyle = '#ffd76a';
-      ctx.font = 'bold 14px monospace';
-      ctx.textAlign = 'center';
-      ctx.fillText('!', x + w / 2, y - 8);
-    }
+    ctx.strokeRect(sx + 1.5, y + 13 + droop, 6, h - 25);
+    // 盾釘
+    ctx.fillStyle = '#3a3f4a';
+    ctx.beginPath();
+    ctx.arc(sx + 4.5, y + 15 + droop, 1.2, 0, Math.PI * 2);
+    ctx.arc(sx + 4.5, y + h - 13, 1.2, 0, Math.PI * 2);
+    ctx.fill();
+
     ctx.restore();
     this.drawFlash(ctx);
+  }
+
+  // TELEGRAPH 的白閃覆蓋層改由琥珀色盔縫高頻閃爍呈現（見 draw）
+  drawFlash(ctx) {
+    if (this.state === 'TELEGRAPH') return;
+    super.drawFlash(ctx);
   }
 }
 

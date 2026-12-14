@@ -7,6 +7,7 @@
 //   .getSolidBounds()                  目前可站立的實體固體矩形陣列
 //   .update(dt, mapGrid, player)       更新所有實體並回傳標準 frameEvents
 //   .draw(ctx)                         繪製所有實體
+//   .drawUI(ctx, viewW, viewH)         戰鬥 UI：怪物頭頂血條 + 精英條
 //
 // 地圖代號對照：
 //   1 = 固體地形（由關卡方處理，本管理器只讀取）
@@ -59,6 +60,9 @@ export class EntityManager {
     this.traps = [];      // Spike / Bridge / Mushroom / Wall / Platform / DelaySpike
     this.particles = [];  // 碎裂 debris
     this.flashes = [];    // 爆炸紅圓閃光 { x, y, r, t }
+    this.slashes = [];    // 揮砍新月弧 { x, y, dir, t }
+    this.rings = [];      // Pogo 衝擊波環 { x, y, r, vr, t }
+    this.uiT = 0;         // UI 動畫相位（暈眩符號旋轉等）
     this.wonderTimer = 0;     // 奇蹟時間剩餘秒數（WonderSeed 觸發）
     this.wonderSyncT = 0;     // 同步跳計時
     this.wonderCoinT = 0;     // 金幣雨計時
@@ -75,6 +79,9 @@ export class EntityManager {
     this.traps = [];
     this.particles = [];
     this.flashes = [];
+    this.slashes = [];
+    this.rings = [];
+    this.uiT = 0;
     this.wonderTimer = 0;
     this.wonderSyncT = 0;
     this.wonderCoinT = 0;
@@ -167,6 +174,8 @@ export class EntityManager {
     for (const t of this.traps) t.update(dt, world);
     this.updateParticles(dt);
     this.updateFlashes(dt);
+    this.updateCombatFx(dt);
+    this.uiT += dt;
 
     // 1.5) 詞綴事件解析（爆炸傷害 / 分裂子怪）與奇蹟時間
     this.resolveAffixEvents(frameEvents);
@@ -282,6 +291,14 @@ export class EntityManager {
     this.flashes = this.flashes.filter(fl => fl.t > 0);
   }
 
+  // ----  combat 視覺計時：揮砍新月弧 / Pogo 衝擊波環 ----
+  updateCombatFx(dt) {
+    for (const s of this.slashes) s.t -= dt;
+    this.slashes = this.slashes.filter(s => s.t > 0);
+    for (const r of this.rings) { r.t -= dt; r.r += r.vr * dt; }
+    this.rings = this.rings.filter(r => r.t > 0);
+  }
+
   // ----  combat：踩踏 / 揮砍 / 接觸傷害 ----
   resolveCombat(player, fe) {
     const attackBox = player.attackBox || null;
@@ -305,7 +322,27 @@ export class EntityManager {
         const method = attackBox.dir === 'DOWN' ? 'downslash' : 'slash';
         const hit = enemy.hurt(1, player.centerX, method, fe);
         if (hit) {
+          // 視覺：命中點新月弧；下劈另加 Pogo 衝擊波環 + 向上氣爆粒子
+          this.slashes.push({
+            x: enemy.centerX, y: enemy.centerY,
+            dir: attackBox.dir || 'RIGHT', t: 0.16,
+          });
           if (attackBox.dir === 'DOWN') {
+            this.rings.push({
+              x: enemy.centerX, y: enemy.y + enemy.h,
+              r: 6, vr: 170, t: 0.25,
+            });
+            for (let i = 0; i < 8; i++) {
+              this.particles.push({
+                x: enemy.centerX + (Math.random() - 0.5) * 12,
+                y: enemy.y + enemy.h * 0.6,
+                vx: (Math.random() - 0.5) * 1.6,
+                vy: -(2.4 + Math.random() * 2.6),
+                life: 0.3 + Math.random() * 0.25,
+                color: Math.random() < 0.5 ? '#cfe8ff' : '#ffffff',
+                size: 2 + Math.random() * 2,
+              });
+            }
             // 下劈 Pogo：高彈跳（遊戲端套用 player.vy）
             fe.bounceVy = POGO_BOUNCE;
             fe.hitStopFrames = Math.max(fe.hitStopFrames, 6);
@@ -415,8 +452,51 @@ export class EntityManager {
     for (const it of this.items) it.draw(ctx);
     for (const o of this.orbs) o.draw(ctx);
     for (const c of this.coins) c.draw(ctx);
-    // 怪物
-    for (const e of this.enemies) e.draw(ctx);
+    // 怪物（受擊閃白期間附帶輕微抖動）
+    for (const e of this.enemies) {
+      ctx.save();
+      if (!e.dead && e.hitFlash > 0) {
+        ctx.translate((Math.random() - 0.5) * 2.4, (Math.random() - 0.5) * 2.4);
+      }
+      e.draw(ctx);
+      ctx.restore();
+    }
+    // 揮砍新月弧（半透明白/淡藍）
+    for (const s of this.slashes) {
+      const k = 1 - s.t / 0.16; // 0 → 1
+      ctx.save();
+      ctx.globalAlpha = (1 - k) * 0.85;
+      ctx.translate(s.x, s.y);
+      let rot = 0;
+      if (s.dir === 'LEFT') rot = Math.PI;
+      else if (s.dir === 'UP') rot = -Math.PI / 2;
+      else if (s.dir === 'DOWN') rot = Math.PI / 2;
+      ctx.rotate(rot);
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = 'rgba(235,245,255,0.95)';
+      ctx.lineWidth = 3.5 * (1 - k * 0.5);
+      ctx.beginPath();
+      ctx.arc(6 + k * 10, 0, 13 + k * 9, -1.15, 1.15);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(165,205,255,0.55)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(6 + k * 10, 0, 9 + k * 9, -0.9, 0.9);
+      ctx.stroke();
+      ctx.restore();
+    }
+    // Pogo 衝擊波環
+    for (const r of this.rings) {
+      const k = Math.max(0, r.t / 0.25);
+      ctx.save();
+      ctx.globalAlpha = k * 0.7;
+      ctx.strokeStyle = '#cfe8ff';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(r.x, r.y, r.r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
     // 爆炸閃光（紅色圓形擴散）
     for (const fl of this.flashes) {
       const k = 1 - fl.t / 0.3; // 0 → 1
@@ -442,6 +522,210 @@ export class EntityManager {
       ctx.fillRect(p.x, p.y, p.size, p.size);
       ctx.restore();
     }
+  }
+
+  // ---- 戰鬥 UI ----
+  // drawUI(ctx, viewW, viewH)：
+  //   (a) 每隻存活怪物頭頂：HK 風血條（左圓形靈魂徽章 + 右缺刻生命段）
+  //       ShieldGuard 持盾時顯示盾icon、硬直時顯示旋轉暈眩符號
+  //   (b) 畫面底部中央：ShieldGuard 精英條（巴洛克骨/鐵框 + 靈魂徽章 +
+  //       紅/暗紅漸層槽 + 圓形缺刻 + 名稱標籤 + 狀態標籤）
+  drawUI(ctx, viewW = 960, viewH = 540) {
+    for (const e of this.enemies) {
+      if (e.dead) continue;
+      this._drawOverheadUI(ctx, e);
+    }
+    const elite = this.enemies.find(e => e instanceof ShieldGuard && !e.dead);
+    if (elite) this._drawEliteBar(ctx, viewW, viewH, elite);
+  }
+
+  _drawOverheadUI(ctx, e) {
+    const segW = 7, segH = 6, gap = 2;
+    const n = e.maxHp;
+    const barW = n * segW + (n - 1) * gap;
+    const emblemR = 5;
+    const totalW = emblemR * 2 + 4 + barW;
+    const x0 = e.centerX - totalW / 2;
+    const y0 = e.y - 16;
+
+    ctx.save();
+    // ---- 靈魂徽章（左）：暗底圓 + 白藍 soul 光 ----
+    ctx.beginPath();
+    ctx.arc(x0 + emblemR, y0 + segH / 2, emblemR, 0, Math.PI * 2);
+    ctx.fillStyle = '#14141c';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(240,236,216,0.85)';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.save();
+    ctx.shadowColor = 'rgba(160,220,255,0.9)';
+    ctx.shadowBlur = 4;
+    ctx.fillStyle = '#eaf6ff';
+    ctx.beginPath();
+    ctx.ellipse(x0 + emblemR, y0 + segH / 2 + 0.5, 1.8, 2.6, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // ---- 缺刻生命段（右）：六角缺刻、已損為暗色 ----
+    const sx = x0 + emblemR * 2 + 4;
+    for (let i = 0; i < n; i++) {
+      const segX = sx + i * (segW + gap);
+      ctx.fillStyle = i < e.hp ? '#f0ead8' : '#20202c';
+      ctx.beginPath();
+      const notch = 2;
+      ctx.moveTo(segX + notch, y0);
+      ctx.lineTo(segX + segW - notch, y0);
+      ctx.lineTo(segX + segW, y0 + segH / 2);
+      ctx.lineTo(segX + segW - notch, y0 + segH);
+      ctx.lineTo(segX + notch, y0 + segH);
+      ctx.lineTo(segX, y0 + segH / 2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(20,20,28,0.9)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+
+    // ---- 盾 icon（ShieldGuard 持盾狀態）----
+    if (e instanceof ShieldGuard && e.state !== 'COOLDOWN') {
+      const ix = sx + barW + 6, iy = y0 + segH / 2;
+      ctx.fillStyle = '#9aa3b5';
+      ctx.strokeStyle = '#4a5160';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(ix, iy - 4);
+      ctx.lineTo(ix + 4.5, iy - 2.5);
+      ctx.lineTo(ix + 4.5, iy + 1);
+      ctx.quadraticCurveTo(ix + 4.5, iy + 4, ix, iy + 5);
+      ctx.quadraticCurveTo(ix - 4.5, iy + 4, ix - 4.5, iy + 1);
+      ctx.lineTo(ix - 4.5, iy - 2.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // ---- 暈眩符號（ShieldGuard 硬直）：頭頂上方旋轉三星 ----
+    if (e instanceof ShieldGuard && e.state === 'COOLDOWN') {
+      ctx.translate(e.centerX, e.y - 26);
+      ctx.rotate(this.uiT * 6);
+      ctx.fillStyle = '#ffd76a';
+      for (let i = 0; i < 3; i++) {
+        ctx.rotate(Math.PI * 2 / 3);
+        ctx.beginPath();
+        ctx.ellipse(6, 0, 2.4, 1.2, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  _drawEliteBar(ctx, viewW, viewH, g) {
+    const bw = 340, bh = 24;
+    const bx = viewW / 2 - bw / 2;
+    const by = viewH - 52;
+
+    ctx.save();
+    // ---- 巴洛克骨/鐵框 ----
+    ctx.fillStyle = '#0e0b10';
+    ctx.strokeStyle = '#cfc4ae';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.roundRect(bx, by, bw, bh, 8);
+    ctx.fill();
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(90,96,110,0.8)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(bx + 3, by + 3, bw - 6, bh - 6, 6);
+    ctx.stroke();
+    // 四角鐵鉚釘
+    ctx.fillStyle = '#cfc4ae';
+    for (const [rx, ry] of [
+      [bx + 8, by + 8], [bx + bw - 8, by + 8],
+      [bx + 8, by + bh - 8], [bx + bw - 8, by + bh - 8],
+    ]) {
+      ctx.beginPath();
+      ctx.arc(rx, ry, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // ---- 左側圓形靈魂徽章 ----
+    const badgeX = bx + 22, badgeY = by + bh / 2;
+    ctx.beginPath();
+    ctx.arc(badgeX, badgeY, 10, 0, Math.PI * 2);
+    ctx.fillStyle = '#14141c';
+    ctx.fill();
+    ctx.strokeStyle = '#cfc4ae';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.save();
+    ctx.shadowColor = 'rgba(160,220,255,0.9)';
+    ctx.shadowBlur = 6;
+    ctx.fillStyle = '#eaf6ff';
+    ctx.beginPath();
+    ctx.ellipse(badgeX, badgeY + 0.5, 3.2, 4.6, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // ---- 紅/暗紅漸層血槽 ----
+    const troughX = bx + 38, troughW = bw - 38 - 12;
+    const troughY = by + 6, troughH = bh - 12;
+    ctx.fillStyle = '#1a0d0d';
+    ctx.beginPath();
+    ctx.roundRect(troughX, troughY, troughW, troughH, 4);
+    ctx.fill();
+    const ratio = Math.max(0, g.hp / g.maxHp);
+    if (ratio > 0) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect(troughX, troughY, troughW * ratio, troughH, 4);
+      ctx.clip();
+      const grad = ctx.createLinearGradient(0, troughY, 0, troughY + troughH);
+      grad.addColorStop(0, '#a01c1c');
+      grad.addColorStop(1, '#4a0a0a');
+      ctx.fillStyle = grad;
+      ctx.fillRect(troughX, troughY, troughW, troughH);
+      ctx.fillStyle = 'rgba(255,130,105,0.35)';
+      ctx.fillRect(troughX, troughY, troughW, 3);
+      ctx.restore();
+    }
+
+    // ---- 圓形缺刻（生命段邊界）----
+    for (let i = 1; i < g.maxHp; i++) {
+      const nx = troughX + troughW * (i / g.maxHp);
+      ctx.fillStyle = '#0e0b10';
+      ctx.strokeStyle = 'rgba(207,196,174,0.75)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(nx, troughY + troughH / 2, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // ---- 名稱標籤 ----
+    ctx.fillStyle = '#e8e0cc';
+    ctx.font = 'bold 11px Georgia, serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('Husk Shell Guard - Elite Patrol', viewW / 2, by - 8);
+
+    // ---- 狀態標籤 ----
+    ctx.font = 'bold 10px monospace';
+    const staggered = g.state === 'COOLDOWN';
+    if (staggered) {
+      ctx.fillStyle = '#ffd76a';
+      ctx.fillText('[Staggered]', viewW / 2 - 52, by + bh + 14);
+    } else {
+      ctx.fillStyle = '#9ad0ff';
+      ctx.fillText('[Shield Active]', viewW / 2 - 52, by + bh + 14);
+    }
+    if (!staggered) {
+      // 預備衝刺提示
+      if (g.state === 'TELEGRAPH') {
+        ctx.fillStyle = '#ffb43c';
+        ctx.fillText('[Charging]', viewW / 2 + 52, by + bh + 14);
+      }
+    }
+    ctx.restore();
   }
 }
 

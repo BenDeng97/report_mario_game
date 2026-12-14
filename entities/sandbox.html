@@ -7,7 +7,7 @@
   body { margin:0; background:#1a1c2c; color:#e8e8f0; font-family:"Segoe UI",sans-serif;
          display:flex; flex-direction:column; align-items:center; padding:16px; }
   h1 { font-size:18px; margin:4px 0 10px; }
-  canvas { background:#78c8f0; border:3px solid #444c66; border-radius:6px; }
+  canvas { background:#0d0b14; border:3px solid #444c66; border-radius:6px; }
   #hint { margin-top:10px; font-size:13px; color:#aab2cc; max-width:960px; line-height:1.7; }
   kbd { background:#2a2f45; border:1px solid #444c66; border-bottom-width:2px; border-radius:4px;
         padding:1px 6px; font-size:12px; color:#c9d4e6; }
@@ -315,22 +315,55 @@ function tick(dt) {
 // =============================================================
 // 繪製
 // =============================================================
-function drawBackground() {
-  // 天空漸層
+// ---- 洞穴浮塵粒子（持久陣列，隨時間緩慢飄移）----
+const caveDust = Array.from({ length: 42 }, () => ({
+  x: Math.random() * 960,
+  y: Math.random() * 576,
+  r: 0.6 + Math.random() * 1.6,
+  spd: 4 + Math.random() * 10,       // 向上飄移速度 px/s
+  sway: Math.random() * Math.PI * 2, // 搖曳相位
+  a: 0.12 + Math.random() * 0.22,    // 基礎透明度
+}));
+
+function drawBackground(t) {
+  // 黑暗洞穴漸層
   const g = ctx.createLinearGradient(0, 0, 0, canvas.height);
-  g.addColorStop(0, '#78c8f0');
-  g.addColorStop(1, '#b8e0f8');
+  g.addColorStop(0, '#14111f');
+  g.addColorStop(0.55, '#1a1626');
+  g.addColorStop(1, '#0d0b14');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
-  // 白雲
-  ctx.fillStyle = 'rgba(255,255,255,0.85)';
-  for (const [cx, cy, s] of [[120, 70, 1], [430, 50, 0.8], [760, 90, 1.1]]) {
+  // 遠層岩壁剪影
+  ctx.fillStyle = 'rgba(40,35,58,0.5)';
+  ctx.beginPath();
+  ctx.moveTo(0, 190);
+  for (let x = 0; x <= 960; x += 60) {
+    ctx.lineTo(x + 30, 150 + Math.sin(x * 0.7) * 26);
+    ctx.lineTo(x + 60, 195 + Math.cos(x * 0.4) * 18);
+  }
+  ctx.lineTo(960, 576); ctx.lineTo(0, 576);
+  ctx.closePath(); ctx.fill();
+  // 頂部鐘乳石
+  ctx.fillStyle = 'rgba(28,24,42,0.9)';
+  for (const [sx, sw, sh] of [[90, 26, 70], [250, 18, 46], [480, 30, 88], [700, 20, 52], [880, 24, 64]]) {
     ctx.beginPath();
-    ctx.ellipse(cx, cy, 34 * s, 14 * s, 0, 0, Math.PI * 2);
-    ctx.ellipse(cx + 24 * s, cy - 8 * s, 22 * s, 12 * s, 0, 0, Math.PI * 2);
-    ctx.ellipse(cx - 26 * s, cy - 4 * s, 18 * s, 10 * s, 0, 0, Math.PI * 2);
+    ctx.moveTo(sx - sw / 2, 0);
+    ctx.lineTo(sx + sw / 2, 0);
+    ctx.lineTo(sx, sh);
+    ctx.closePath();
     ctx.fill();
   }
+  // 浮塵粒子（向上飄 + 搖曳 + 閃爍）
+  for (const d of caveDust) {
+    const yy = ((d.y - t * d.spd) % canvas.height + canvas.height) % canvas.height;
+    const xx = d.x + Math.sin(t * 0.5 + d.sway) * 8;
+    ctx.globalAlpha = d.a * (0.7 + 0.3 * Math.sin(t * 1.3 + d.sway));
+    ctx.fillStyle = '#cfd6ff';
+    ctx.beginPath();
+    ctx.arc(xx, yy, d.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
 }
 
 function drawTiles() {
@@ -339,18 +372,18 @@ function drawTiles() {
       if (mapGrid[r][c] !== 1) continue;
       const x = c * TILE, y = r * TILE;
       const isTop = r === 0 || mapGrid[r - 1][c] !== 1;
-      // 泥土主體
-      ctx.fillStyle = '#a06a3c';
+      // 暗岩主體
+      ctx.fillStyle = '#3a3448';
       ctx.fillRect(x, y, TILE, TILE);
-      // 草皮（頂層）
+      // 頂層苔癢
       if (isTop) {
-        ctx.fillStyle = '#5cbf4a';
-        ctx.fillRect(x, y, TILE, 8);
-        ctx.fillStyle = '#7ad963';
+        ctx.fillStyle = '#4a5d3a';
+        ctx.fillRect(x, y, TILE, 7);
+        ctx.fillStyle = '#5f7549';
         ctx.fillRect(x, y, TILE, 3);
       }
-      // 磚紋
-      ctx.strokeStyle = 'rgba(60,35,15,0.35)';
+      // 岩紋
+      ctx.strokeStyle = 'rgba(12,10,20,0.55)';
       ctx.lineWidth = 1;
       ctx.strokeRect(x + 0.5, y + 0.5, TILE - 1, TILE - 1);
     }
@@ -415,11 +448,11 @@ function drawHUD() {
   }
   // 金幣
   ctx.font = 'bold 15px sans-serif';
-  ctx.fillStyle = '#2c2417';
+  ctx.fillStyle = '#ffd76a';
   ctx.fillText(`金幣 × ${coinsGained}`, 12, 52);
   // 音效日誌（右下）
   ctx.font = '11px monospace';
-  ctx.fillStyle = 'rgba(44,36,23,0.75)';
+  ctx.fillStyle = 'rgba(232,224,204,0.75)';
   const tail = soundLog.slice(-4);
   tail.forEach((s, i) => ctx.fillText(s, canvas.width - 150, canvas.height - 60 + i * 13));
 }
@@ -440,11 +473,12 @@ function drawAirRings() {
 }
 
 function render() {
-  drawBackground();
+  drawBackground(performance.now() / 1000);
   drawTiles();
   manager.draw(ctx);
   drawPlayer(player);
   drawAirRings();
+  manager.drawUI(ctx, canvas.width, canvas.height);
   drawHUD();
 }
 

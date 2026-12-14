@@ -229,19 +229,40 @@ export class PhysicsCoin {
     const cx = this.x + this.w / 2;
     const cy = this.y + this.h / 2;
     const sx = Math.abs(Math.cos(this.spin)); // 旋轉壓扁效果
+    const r = this.w / 2;
     ctx.save();
     ctx.translate(cx, cy);
     ctx.scale(Math.max(0.15, sx), 1);
-    ctx.fillStyle = '#ffd23e';
+    // Geo 礦石：不規則多邊形 + 金色漸層
+    const grad = ctx.createLinearGradient(0, -r, 0, r);
+    grad.addColorStop(0, '#ffe9a0');
+    grad.addColorStop(0.5, '#ffd23e');
+    grad.addColorStop(1, '#b8860b');
+    ctx.fillStyle = grad;
     ctx.beginPath();
-    ctx.arc(0, 0, this.w / 2, 0, Math.PI * 2);
+    ctx.moveTo(-r * 0.9, -r * 0.3);
+    ctx.lineTo(-r * 0.35, -r * 0.95);
+    ctx.lineTo(r * 0.5, -r * 0.8);
+    ctx.lineTo(r * 0.95, -r * 0.1);
+    ctx.lineTo(r * 0.6, r * 0.8);
+    ctx.lineTo(-r * 0.3, r * 0.95);
+    ctx.lineTo(-r * 0.95, r * 0.35);
+    ctx.closePath();
     ctx.fill();
-    ctx.strokeStyle = '#c9971a';
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#8a6510';
+    ctx.lineWidth = 1.5;
     ctx.stroke();
-    ctx.fillStyle = '#fff2b0';
+    // 金色 sheen 高光（隨 spin 相位移動）
+    const sheenX = Math.sin(this.spin * 1.3) * r * 0.45;
+    ctx.fillStyle = 'rgba(255,250,220,0.85)';
     ctx.beginPath();
-    ctx.arc(-2, -2, 2.5, 0, Math.PI * 2);
+    ctx.ellipse(sheenX, -r * 0.3, r * 0.28, r * 0.16, -0.5, 0, Math.PI * 2);
+    ctx.fill();
+    // 礦石斑點
+    ctx.fillStyle = 'rgba(138,101,16,0.6)';
+    ctx.beginPath();
+    ctx.arc(r * 0.25, r * 0.3, 1.4, 0, Math.PI * 2);
+    ctx.arc(-r * 0.4, r * 0.1, 1.1, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
   }
@@ -308,11 +329,19 @@ export class EnergyOrb {
     ctx.beginPath();
     ctx.arc(cx, cy, 12, 0, Math.PI * 2);
     ctx.fill();
-    // 核心
+    // 核心：soul 火焰形（帶光暈脈動）
+    ctx.save();
+    ctx.shadowColor = 'rgba(140,220,255,0.95)';
+    ctx.shadowBlur = 8 * pulse;
     ctx.fillStyle = '#bfeaff';
     ctx.beginPath();
-    ctx.arc(cx, cy, 4.5, 0, Math.PI * 2);
+    ctx.moveTo(cx, cy - 5.5);
+    ctx.quadraticCurveTo(cx + 4, cy - 1, cx + 2.6, cy + 3);
+    ctx.quadraticCurveTo(cx, cy + 5.5, cx - 2.6, cy + 3);
+    ctx.quadraticCurveTo(cx - 4, cy - 1, cx, cy - 5.5);
+    ctx.closePath();
     ctx.fill();
+    ctx.restore();
     ctx.restore();
   }
 }
