@@ -1,254 +1,359 @@
-// ============================================================
-// entities/traps.js — 陷阱模組（Member B）
-// 提供 Thorns（荊棘陷阱）與 CrumblingPlatform（碎裂平台）。
+// =============================================================
+// entities/traps.js — 互動地形實體（4 種）
 //
-// 統一介面：
-//   update(dt, mapGrid, player)
-//   draw(ctx)
-//   getBounds()  -> { x, y, width, height }
-//   onCollide(player) -> { hurtPlayer, bouncePlayer, geoGained, heal }
+//   SpikeHazard     （代號 4）荊棘陷阱：碰觸回傳 hurtPlayer:true, respawnSafe:true
+//   CrumblingBridge （代號 5）碎裂橋：踩上去晃動 0.6s → 碎裂 → 3s 後重生
+//   BounceMushroom  （代號 6）彈跳蘑菇：踩踏或下劈觸發超高彈跳 vy:-16
+//   CrackedWall     （代號 7）裂縫秘道牆：揮砍 3 次碎裂開啟
 //
-// 附加介面：
-//   CrumblingPlatform.isSolid()  世界層做 solid 判定時呼叫；
-//                                CRUMBLED 狀態回傳 false。
-//   CrumblingPlatform.state      'INTACT' | 'SHAKING' | 'CRUMBLED'
-// ============================================================
-
-const TILE = 32;
+// 速度單位：px/frame @60fps。
+// =============================================================
 
 function overlap(a, b) {
-  return a.x < b.x + b.width && a.x + a.width > b.x &&
-         a.y < b.y + b.height && a.y + a.height > b.y;
+  return a.x < b.x + b.w && a.x + a.w > b.x &&
+         a.y < b.y + b.h && a.y + a.h > b.y;
 }
 
-// ------------------------------------------------------------
-// Thorns：荊棘陷阱。接觸即傷害玩家（hurtPlayer: true）。
-// ------------------------------------------------------------
-export class Thorns {
-  constructor(x, y, options = {}) {
-    this.x = x;
-    this.y = y;
-    this.width = options.width ?? 96;
-    this.height = options.height ?? 18;
-    this.t = 0;
+// =============================================================
+// SpikeHazard — 荊棘陷阱（代號 4）
+// 本身不移動；entityManager 偵測重疊後於 frameEvents 標記
+// hurtPlayer / respawnSafe，並套用擊退與無敵。
+// =============================================================
+export class SpikeHazard {
+  constructor(x, y, tileSize) {
+    this.type = 'trap';
+    this.x = x; this.y = y;
+    this.w = tileSize; this.h = tileSize;
+    this.remove = false;
   }
 
-  update(dt, mapGrid, player) {
-    this.t += dt;
+  get bounds() { return { x: this.x, y: this.y, w: this.w, h: this.h }; }
+
+  // 碰撞盒（頂部尖端略縮，避免踩邊誤判）
+  hitBounds() {
+    return { x: this.x + 3, y: this.y + 8, w: this.w - 6, h: this.h - 8 };
   }
+
+  update(dt, world) { /* 靜態 */ }
 
   draw(ctx) {
-    const { x, y, width, height } = this;
+    const { x, y, w, h } = this;
     ctx.save();
-
     // 底座
-    ctx.fillStyle = '#232a33';
-    ctx.fillRect(x, y + height - 5, width, 5);
-
-    // 荊棘尖刺（深紫黑，帶微光尖端）
-    const spikeW = 12;
-    const count = Math.floor(width / spikeW);
-    for (let i = 0; i < count; i++) {
-      const sx = x + i * spikeW;
-      const h = height - 4 + Math.sin(this.t * 2 + i) * 1; // 微微顫動
-      ctx.fillStyle = '#3a2f45';
+    ctx.fillStyle = '#4a4f5a';
+    ctx.fillRect(x, y + h - 6, w, 6);
+    // 荊棘（4 根金屬三角）
+    const n = 4;
+    const sw = w / n;
+    for (let i = 0; i < n; i++) {
+      const bx = x + i * sw;
+      const grad = ctx.createLinearGradient(bx, y, bx + sw, y + h);
+      grad.addColorStop(0, '#c8ccd4');
+      grad.addColorStop(1, '#767d8a');
+      ctx.fillStyle = grad;
       ctx.beginPath();
-      ctx.moveTo(sx, y + height);
-      ctx.lineTo(sx + spikeW / 2, y + height - h);
-      ctx.lineTo(sx + spikeW, y + height);
+      ctx.moveTo(bx + 1, y + h - 6);
+      ctx.lineTo(bx + sw / 2, y + 4);
+      ctx.lineTo(bx + sw - 1, y + h - 6);
       ctx.closePath();
       ctx.fill();
-
-      // 尖端寒光
-      ctx.fillStyle = 'rgba(180,160,220,0.8)';
-      ctx.beginPath();
-      ctx.moveTo(sx + spikeW / 2 - 1.5, y + height - h + 4);
-      ctx.lineTo(sx + spikeW / 2, y + height - h);
-      ctx.lineTo(sx + spikeW / 2 + 1.5, y + height - h + 4);
-      ctx.closePath();
-      ctx.fill();
+      ctx.strokeStyle = '#3a3f4a';
+      ctx.lineWidth = 1;
+      ctx.stroke();
     }
-
     ctx.restore();
-  }
-
-  getBounds() {
-    return { x: this.x, y: this.y, width: this.width, height: this.height };
-  }
-
-  onCollide(player) {
-    if (overlap(this.getBounds(), player.getBounds())) {
-      return { hurtPlayer: true, bouncePlayer: false, geoGained: 0, heal: 0 };
-    }
-    return { hurtPlayer: false, bouncePlayer: false, geoGained: 0, heal: 0 };
   }
 }
 
-// ------------------------------------------------------------
-// CrumblingPlatform：碎裂平台。
-// 玩家踩上去 -> SHAKING 晃動 0.8 秒 -> CRUMBLED 碎裂（3 秒）
-// -> 3 秒後重生為 INTACT。
-// CRUMBLED 期間不具 solid（世界層請用 isSolid() 判定）。
-// ------------------------------------------------------------
-export class CrumblingPlatform {
-  constructor(x, y, options = {}) {
-    this.x = x;
-    this.y = y;
-    this.width = options.width ?? 96;
-    this.height = options.height ?? 16;
+// =============================================================
+// CrumblingBridge — 碎裂橋（代號 5）
+// 狀態：solid →（玩家踩踏）shake 0.6s → broken（3s）→ respawn 0.4s → solid
+// =============================================================
+const CB_SHAKE = 0.6;
+const CB_BROKEN = 3.0;
+const CB_RESPAWN = 0.4;
 
-    this.state = 'INTACT';
-    this.SHAKING_TIME = 0.8;   // 晃動秒數
-    this.CRUMBLED_TIME = 3.0;  // 碎裂後重生倒計時
-    this.stateTimer = 0;
-    this.debris = [];          // 碎裂碎塊粒子（內部視覺效果）
+export class CrumblingBridge {
+  constructor(x, y, tileSize) {
+    this.type = 'trap';
+    this.x = x; this.y = y;
+    this.w = tileSize; this.h = tileSize;
+    this.state = 'solid';
+    this.t = 0;
+    this.shakeSeed = Math.random() * 100;
+    this.remove = false;
   }
 
-  isSolid() {
-    return this.state !== 'CRUMBLED';
-  }
+  get bounds() { return { x: this.x, y: this.y, w: this.w, h: this.h }; }
 
-  /** 玩家是否站在本平台頂面上 */
-  _playerStanding(player) {
-    if (!player) return false;
-    const pb = player.getBounds();
-    const horizontal = pb.x < this.x + this.width && pb.x + pb.width > this.x;
-    if (!horizontal) return false;
-    const feet = pb.y + pb.height;
-    const onTop = feet >= this.y - 4 && feet <= this.y + 12;
-    const falling = (player.velocity?.y ?? 0) >= 0;
-    return onTop && falling;
-  }
+  // 目前是否可站立（solid 與 shake 期間皆可站）
+  isSolid() { return this.state === 'solid' || this.state === 'shake'; }
 
-  update(dt, mapGrid, player) {
-    this.stateTimer += dt;
+  update(dt, world) {
+    const { player } = world;
+    this.t -= dt;
 
     switch (this.state) {
-      case 'INTACT':
-        if (this._playerStanding(player)) {
-          this.state = 'SHAKING';
-          this.stateTimer = 0;
+      case 'solid': {
+        // 偵測玩家踩踏：玩家腳部位於橋面上方且向下/靜止
+        if (player && !player.dead) {
+          const feet = { x: player.x + 2, y: player.y + player.h - 4, w: player.w - 4, h: 8 };
+          const top = { x: this.x, y: this.y - 2, w: this.w, h: 8 };
+          if (overlap(feet, top) && player.vy >= -0.1) {
+            this.state = 'shake';
+            this.t = CB_SHAKE;
+            world.frameEvents.soundEvents.push('bridge-crack');
+          }
         }
         break;
-
-      case 'SHAKING':
-        // 晃動 0.8 秒後碎裂
-        if (this.stateTimer >= this.SHAKING_TIME) {
-          this.state = 'CRUMBLED';
-          this.stateTimer = 0;
-          this._spawnDebris();
+      }
+      case 'shake': {
+        if (this.t <= 0) {
+          this.state = 'broken';
+          this.t = CB_BROKEN;
+          world.frameEvents.soundEvents.push('bridge-break');
+          // 碎裂 debris 粒子
+          if (world.spawnDebris) {
+            for (let i = 0; i < 8; i++) {
+              world.spawnDebris(
+                this.x + Math.random() * this.w,
+                this.y + Math.random() * this.h,
+                (Math.random() - 0.5) * 4,
+                -Math.random() * 3,
+                '#8a7355'
+              );
+            }
+          }
         }
         break;
-
-      case 'CRUMBLED':
-        // 更新碎塊粒子
-        for (const d of this.debris) {
-          d.vy += 700 * dt;
-          d.x += d.vx * dt;
-          d.y += d.vy * dt;
-          d.rot += d.vr * dt;
-        }
-        this.debris = this.debris.filter(d => d.y < 2000);
-        // 3 秒後重生
-        if (this.stateTimer >= this.CRUMBLED_TIME) {
-          this.state = 'INTACT';
-          this.stateTimer = 0;
-          this.debris = [];
+      }
+      case 'broken': {
+        if (this.t <= 0) {
+          this.state = 'respawn';
+          this.t = CB_RESPAWN;
+          world.frameEvents.soundEvents.push('bridge-reform');
         }
         break;
+      }
+      case 'respawn': {
+        if (this.t <= 0) {
+          this.state = 'solid';
+          this.t = 0;
+        }
+        break;
+      }
     }
-  }
-
-  _spawnDebris() {
-    const pieces = Math.ceil(this.width / 16);
-    for (let i = 0; i < pieces; i++) {
-      this.debris.push({
-        x: this.x + i * 16 + 8,
-        y: this.y + 8,
-        vx: (Math.random() - 0.5) * 60,
-        vy: -(Math.random() * 60),
-        rot: 0,
-        vr: (Math.random() - 0.5) * 8,
-        size: 6 + Math.random() * 8,
-      });
-    }
-  }
-
-  /** 晃動偏移量（繪製用） */
-  _shakeOffset() {
-    if (this.state !== 'SHAKING') return { dx: 0, dy: 0 };
-    const intensity = Math.min(1, this.stateTimer / this.SHAKING_TIME) * 3;
-    return {
-      dx: (Math.random() - 0.5) * intensity * 2,
-      dy: (Math.random() - 0.5) * intensity,
-    };
   }
 
   draw(ctx) {
+    const { x, y, w, h } = this;
     ctx.save();
-
-    if (this.state === 'CRUMBLED') {
-      // 碎裂中：只畫殘留的虛線輪廓（提示重生位置）
-      ctx.strokeStyle = 'rgba(120,130,150,0.25)';
-      ctx.setLineDash([6, 6]);
-      ctx.strokeRect(this.x, this.y, this.width, this.height);
-      ctx.setLineDash([]);
-
-      // 碎塊粒子
-      ctx.fillStyle = '#4a5262';
-      for (const d of this.debris) {
-        ctx.save();
-        ctx.translate(d.x, d.y);
-        ctx.rotate(d.rot);
-        ctx.fillRect(-d.size / 2, -d.size / 2, d.size, d.size);
-        ctx.restore();
-      }
-    } else {
-      const { dx, dy } = this._shakeOffset();
-      const px = this.x + dx;
-      const py = this.y + dy;
-
-      // 平台主體（古老石板上）
-      ctx.fillStyle = this.state === 'SHAKING' ? '#5a5348' : '#4a5262';
-      ctx.fillRect(px, py, this.width, this.height);
-
-      // 頂面高光
-      ctx.fillStyle = 'rgba(200,210,230,0.25)';
-      ctx.fillRect(px, py, this.width, 3);
-
-      // 裂紋（SHAKING 時加深）
-      ctx.strokeStyle = this.state === 'SHAKING'
-        ? 'rgba(20,20,25,0.9)' : 'rgba(20,20,25,0.5)';
-      ctx.lineWidth = this.state === 'SHAKING' ? 2 : 1;
-      const cracks = 3;
-      for (let i = 1; i <= cracks; i++) {
-        const cx = px + (this.width / (cracks + 1)) * i;
-        ctx.beginPath();
-        ctx.moveTo(cx, py + 2);
-        ctx.lineTo(cx + 4, py + this.height / 2);
-        ctx.lineTo(cx - 3, py + this.height - 2);
-        ctx.stroke();
-      }
-
-      // SHAKING 警示：底部微光震動
-      if (this.state === 'SHAKING') {
-        ctx.fillStyle = `rgba(255,180,80,${0.2 + Math.sin(this.stateTimer * 30) * 0.15})`;
-        ctx.fillRect(px, py + this.height - 3, this.width, 3);
-      }
+    if (this.state === 'broken') {
+      // 碎裂中：只畫殘留邊框提示
+      ctx.globalAlpha = 0.18;
+      ctx.strokeStyle = '#c9a86a';
+      ctx.setLineDash([4, 4]);
+      ctx.strokeRect(x + 2, y + 2, w - 4, h - 4);
+      ctx.restore();
+      return;
     }
-
+    let ox = 0, oy = 0, alpha = 1;
+    if (this.state === 'shake') {
+      const k = Math.max(0, this.t / CB_SHAKE);
+      ox = Math.sin(performance.now() * 0.05 + this.shakeSeed) * 2.5 * k;
+      oy = Math.cos(performance.now() * 0.07 + this.shakeSeed) * 1.5 * k;
+    } else if (this.state === 'respawn') {
+      alpha = 1 - this.t / CB_RESPAWN;
+    }
+    ctx.globalAlpha = alpha;
+    ctx.translate(ox, oy);
+    // 石橋板
+    ctx.fillStyle = '#9c8362';
+    ctx.beginPath();
+    ctx.roundRect(x + 1, y + 1, w - 2, h - 2, 3);
+    ctx.fill();
+    ctx.fillStyle = '#b59a74';
+    ctx.fillRect(x + 3, y + 3, w - 6, 6);
+    // 裂紋（shake 時加深）
+    ctx.strokeStyle = this.state === 'shake' ? '#4a3b26' : '#6e5a3e';
+    ctx.lineWidth = this.state === 'shake' ? 2 : 1.2;
+    ctx.beginPath();
+    ctx.moveTo(x + w * 0.25, y + 4);
+    ctx.lineTo(x + w * 0.4, y + h * 0.5);
+    ctx.lineTo(x + w * 0.3, y + h - 4);
+    ctx.moveTo(x + w * 0.7, y + 6);
+    ctx.lineTo(x + w * 0.6, y + h * 0.55);
+    ctx.lineTo(x + w * 0.75, y + h - 5);
+    ctx.stroke();
     ctx.restore();
   }
+}
 
-  getBounds() {
-    return { x: this.x, y: this.y, width: this.width, height: this.height };
+// =============================================================
+// BounceMushroom — 彈跳蘑菇（代號 6）
+// 從上方踩踏（player.vy>0）或向下揮砍（attackBox.dir==='DOWN'）觸發。
+// 效果：player.vy = -16（超高彈跳，規格值）。
+// =============================================================
+export class BounceMushroom {
+  constructor(x, y, tileSize) {
+    this.type = 'trap';
+    this.w = tileSize;
+    this.h = Math.floor(tileSize * 0.75);
+    this.x = x;
+    this.y = y + tileSize - this.h; // 貼齊地格底部
+    this.squashT = 0;   // 壓扁動畫
+    this.cooldown = 0;  // 防止同幀重複觸發
+    this.remove = false;
   }
 
-  /**
-   * 平台為 solid 物件：碰撞由世界層依 isSolid() 處理，
-   * 這裡回傳空事件（不造成傷害）。
-   */
-  onCollide(player) {
-    return { hurtPlayer: false, bouncePlayer: false, geoGained: 0, heal: 0 };
+  get bounds() { return { x: this.x, y: this.y, w: this.w, h: this.h }; }
+
+  update(dt, world) {
+    if (this.squashT > 0) this.squashT -= dt;
+    if (this.cooldown > 0) this.cooldown -= dt;
+  }
+
+  // 觸發超高彈跳。回傳是否成功。
+  bounce(player, frameEvents) {
+    if (this.cooldown > 0) return false;
+    this.cooldown = 0.25;
+    this.squashT = 0.22;
+    player.vy = -16; // 規格：超高彈跳
+    frameEvents.soundEvents.push('mushroom-bounce');
+    return true;
+  }
+
+  draw(ctx) {
+    const { x, y, w, h } = this;
+    let sy = 1, sx = 1;
+    if (this.squashT > 0) {
+      const k = this.squashT / 0.22;
+      sy = 1 - k * 0.45;
+      sx = 1 + k * 0.35;
+    }
+    ctx.save();
+    ctx.translate(x + w / 2, y + h);
+    ctx.scale(sx, sy);
+    ctx.translate(-(x + w / 2), -(y + h));
+    // 菇柄
+    ctx.fillStyle = '#e8d9b0';
+    ctx.beginPath();
+    ctx.roundRect(x + w * 0.35, y + h * 0.45, w * 0.3, h * 0.55, 4);
+    ctx.fill();
+    // 菇傘（紅底白斑）
+    ctx.fillStyle = '#d64541';
+    ctx.beginPath();
+    ctx.ellipse(x + w / 2, y + h * 0.42, w * 0.5, h * 0.42, 0, Math.PI, 0);
+    ctx.fill();
+    ctx.fillStyle = '#f5f0e6';
+    ctx.beginPath();
+    ctx.arc(x + w * 0.3, y + h * 0.28, 3.5, 0, Math.PI * 2);
+    ctx.arc(x + w * 0.62, y + h * 0.2, 4, 0, Math.PI * 2);
+    ctx.arc(x + w * 0.78, y + h * 0.36, 2.8, 0, Math.PI * 2);
+    ctx.fill();
+    // 小眼睛
+    ctx.fillStyle = '#2c2417';
+    ctx.beginPath();
+    ctx.arc(x + w * 0.42, y + h * 0.62, 1.6, 0, Math.PI * 2);
+    ctx.arc(x + w * 0.58, y + h * 0.62, 1.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
   }
 }
+
+// =============================================================
+// CrackedWall — 裂縫秘道牆（代號 7）
+// 需近戰揮砍 3 次才會碎裂開啟。碎裂前為固體（列入 getSolidBounds）。
+// =============================================================
+export class CrackedWall {
+  constructor(x, y, tileSize) {
+    this.type = 'trap';
+    this.x = x; this.y = y;
+    this.w = tileSize; this.h = tileSize;
+    this.hp = 3;
+    this.destroyed = false;
+    this.flashT = 0;
+    this.slashCd = 0;   // 揮砍命中冷卻（避免同一個揮砍逐幀扣血）
+    this.remove = false;
+  }
+
+  get bounds() { return { x: this.x, y: this.y, w: this.w, h: this.h }; }
+
+  // 未破壞前為固體
+  isSolid() { return !this.destroyed; }
+
+  // 揮砍命中（由 entityManager 於 attackBox 重疊時呼叫）。回傳是否有變化。
+  slash(frameEvents) {
+    if (this.destroyed || this.slashCd > 0) return false;
+    this.slashCd = 0.3; // 同一次揮砍不重複扣血
+    this.hp -= 1;
+    this.flashT = 0.15;
+    if (this.hp <= 0) {
+      this.destroyed = true;
+      frameEvents.soundEvents.push('wall-break');
+      // 碎裂 debris 粒子於 update() 內透過 world.spawnDebris 生成
+    } else {
+      frameEvents.soundEvents.push('wall-crack');
+    }
+    return true;
+  }
+
+  update(dt, world) {
+    if (this.flashT > 0) this.flashT -= dt;
+    if (this.slashCd > 0) this.slashCd -= dt;
+    if (this.destroyed && !this._debrisDone) {
+      this._debrisDone = true;
+      if (world.spawnDebris) {
+        for (let i = 0; i < 12; i++) {
+          world.spawnDebris(
+            this.x + Math.random() * this.w,
+            this.y + Math.random() * this.h,
+            (Math.random() - 0.5) * 5,
+            -Math.random() * 4,
+            '#7d8494'
+          );
+        }
+      }
+    }
+  }
+
+  draw(ctx) {
+    if (this.destroyed) return; // 開啟後不再繪製（留下通道）
+    const { x, y, w, h } = this;
+    ctx.save();
+    // 石牆本體
+    ctx.fillStyle = '#6e7480';
+    ctx.beginPath();
+    ctx.roundRect(x + 1, y + 1, w - 2, h - 2, 3);
+    ctx.fill();
+    ctx.fillStyle = '#5a606c';
+    ctx.fillRect(x + 3, y + h * 0.5, w - 6, h * 0.5 - 4);
+    // 裂縫：依損傷程度增加
+    ctx.strokeStyle = '#2e323c';
+    ctx.lineWidth = 1.5 + (3 - this.hp) * 0.8;
+    const cracks = 3 - this.hp; // 1~2 道
+    ctx.beginPath();
+    if (cracks >= 1) {
+      ctx.moveTo(x + w * 0.3, y + 3);
+      ctx.lineTo(x + w * 0.45, y + h * 0.4);
+      ctx.lineTo(x + w * 0.32, y + h * 0.75);
+    }
+    if (cracks >= 2) {
+      ctx.moveTo(x + w * 0.75, y + 5);
+      ctx.lineTo(x + w * 0.6, y + h * 0.45);
+      ctx.lineTo(x + w * 0.72, y + h - 4);
+    }
+    ctx.stroke();
+    // 受擊閃白
+    if (this.flashT > 0) {
+      ctx.globalAlpha = Math.min(1, this.flashT / 0.15) * 0.8;
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.roundRect(x + 1, y + 1, w - 2, h - 2, 3);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+}
+
+export { overlap };

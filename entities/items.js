@@ -1,487 +1,319 @@
-// ============================================================
-// entities/items.js — 道具模組（Member B）
-// 提供 Geo（重力彈跳金幣）、SoulTotem（靈魂圖騰）、
-// AbilityRelic（能力徽章），以及 SoulOrb（回血靈魂球，
-// 由 SoulTotem 噴出）。
+// =============================================================
+// entities/items.js — 道具實體
 //
-// 統一介面：
-//   update(dt, mapGrid, player)
-//   draw(ctx)
-//   getBounds()  -> { x, y, width, height }
-//   onCollide(player) -> { hurtPlayer, bouncePlayer, geoGained, heal }
+//   QuestionTotem（地圖代號 2）：瑪利歐問問方塊造型的圖騰柱。
+//     從下方頂撞（玩家上升中、頭部頂到方塊底面）或近戰揮砍皆可觸發，
+//     觸發後噴出金幣（PhysicsCoin）與能量球（EnergyOrb），方塊轉為用過狀態。
+//   PhysicsCoin：受重力彈跳、靠近玩家會被磁力吸引的gold coins。
+//   EnergyOrb：能量球，飄浮後追向玩家，拾取回 1 點 HP（上限 maxHp）。
 //
-// 附加介面：
-//   SoulTotem.hit()          被玩家攻擊時呼叫，觸發噴發
-//   SoulTotem.drainSpawns()  取出本次噴出的子實體（Geo/SoulOrb）
-// ============================================================
+// 速度單位：px/frame @60fps（套用時乘 f = dt * 60）。
+// =============================================================
 
-const GRAVITY = 900;
-const TILE = 32;
+const SOLID_TILE = 1;
 
 function tileSolid(mapGrid, col, row) {
   if (!mapGrid) return false;
-  const r = mapGrid[row];
-  if (!r) return false;
-  return !!r[col];
+  if (row < 0 || row >= mapGrid.length) return false;
+  const rowArr = mapGrid[row];
+  if (!rowArr || col < 0 || col >= rowArr.length) return false;
+  return rowArr[col] === SOLID_TILE;
 }
 
 function overlap(a, b) {
-  return a.x < b.x + b.width && a.x + a.width > b.x &&
-         a.y < b.y + b.height && a.y + a.height > b.y;
+  return a.x < b.x + b.w && a.x + a.w > b.x &&
+         a.y < b.y + b.h && a.y + a.h > b.y;
 }
 
-function centerOf(e) {
-  return { x: e.x + e.width / 2, y: e.y + e.height / 2 };
-}
-
-// ------------------------------------------------------------
-// Geo：掉落後受重力彈跳、靠近玩家會被磁力吸引的金幣。
-// ------------------------------------------------------------
-export class Geo {
-  constructor(x, y, options = {}) {
-    this.x = x;
-    this.y = y;
-    this.width = 14;
-    this.height = 14;
-    this.value = options.value ?? 1;
-    // 噴發初速（帶隨機散射）
-    this.vx = options.vx ?? (Math.random() - 0.5) * 160;
-    this.vy = options.vy ?? -(120 + Math.random() * 160);
-    this.resting = false;      // 已落地靜止
-    this.collected = false;
-    this.magnetRange = options.magnetRange ?? 90;
-    this.t = Math.random() * Math.PI * 2;
-    this.age = 0;
+// =============================================================
+// QuestionTotem — 問問圖騰（代號 2）
+// =============================================================
+export class QuestionTotem {
+  constructor(x, y, tileSize) {
+    this.type = 'item';
+    this.x = x; this.y = y;
+    this.w = tileSize; this.h = tileSize;
+    this.used = false;
+    this.bumpT = 0;        // 頂撞/觸發時的彈跳動畫
+    this.glowT = 0;        // 待觸發提示微光
+    this.remove = false;
   }
 
-  update(dt, mapGrid, player) {
-    if (this.collected) return;
-    this.age += dt;
-    this.t += dt;
+  get bounds() { return { x: this.x, y: this.y, w: this.w, h: this.h }; }
 
-    // 磁力吸引：玩家靠近時被吸向玩家
-    if (player) {
-      const pc = centerOf(player);
-      const gc = centerOf(this);
-      const dist = Math.hypot(pc.x - gc.x, pc.y - gc.y);
-      if (dist < this.magnetRange && dist > 1) {
-        const pull = 600 * (1 - dist / this.magnetRange);
-        this.vx += ((pc.x - gc.x) / dist) * pull * dt;
-        this.vy += ((pc.y - gc.y) / dist) * pull * dt;
-        this.resting = false;
-      }
-    }
+  // 是否為固體（供 entityManager collision 使用；問問方塊可站立/頂撞）
+  isSolid() { return true; }
 
-    if (!this.resting) {
-      // 重力 + 位移
-      this.vy += GRAVITY * dt;
-      this.x += this.vx * dt;
-      this.y += this.vy * dt;
-
-      // 與地形碰撞：落地彈跳、側牆反彈
-      const col = Math.floor((this.x + this.width / 2) / TILE);
-
-      // 垂直：腳下有地面 -> 彈跳
-      const feetRow = Math.floor((this.y + this.height) / TILE);
-      if (this.vy > 0 && tileSolid(mapGrid, col, feetRow)) {
-        this.y = feetRow * TILE - this.height;
-        this.vy = -this.vy * 0.45;   // 彈跳衰減
-        this.vx *= 0.8;              // 摩擦
-        if (Math.abs(this.vy) < 40) {
-          this.vy = 0;
-          this.resting = true;
-        }
-      }
-      // 垂直：頭頂撞地 -> 反彈
-      const headRow = Math.floor(this.y / TILE);
-      if (this.vy < 0 && tileSolid(mapGrid, col, headRow)) {
-        this.y = (headRow + 1) * TILE;
-        this.vy = -this.vy * 0.4;
-      }
-      // 水平：側牆反彈
-      const sideRow = Math.floor((this.y + this.height / 2) / TILE);
-      const rightCol = Math.floor((this.x + this.width) / TILE);
-      const leftCol = Math.floor(this.x / TILE);
-      if (this.vx > 0 && tileSolid(mapGrid, rightCol, sideRow)) {
-        this.x = rightCol * TILE - this.width;
-        this.vx = -this.vx * 0.5;
-      } else if (this.vx < 0 && tileSolid(mapGrid, leftCol, sideRow)) {
-        this.x = (leftCol + 1) * TILE;
-        this.vx = -this.vx * 0.5;
-      }
-    }
+  update(dt, world) {
+    if (this.bumpT > 0) this.bumpT -= dt;
+    if (!this.used) this.glowT += dt;
   }
 
-  draw(ctx) {
-    if (this.collected) return;
-    const cx = this.x + this.width / 2;
-    const cy = this.y + this.height / 2;
-    ctx.save();
-
-    // 旋轉的金幣光暈
-    const squish = Math.abs(Math.sin(this.t * 4)) * 0.5 + 0.5;
-    ctx.fillStyle = 'rgba(255,215,106,0.25)';
-    ctx.beginPath();
-    ctx.arc(cx, cy, 10, 0, Math.PI * 2);
-    ctx.fill();
-
-    // 幣身
-    ctx.fillStyle = '#ffd76a';
-    ctx.beginPath();
-    ctx.ellipse(cx, cy, (this.width / 2) * squish, this.height / 2, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#b8912f';
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-
-    // 中心菱形刻紋
-    ctx.fillStyle = '#b8912f';
-    ctx.beginPath();
-    ctx.moveTo(cx, cy - 3);
-    ctx.lineTo(cx + 2.5, cy);
-    ctx.lineTo(cx, cy + 3);
-    ctx.lineTo(cx - 2.5, cy);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.restore();
-  }
-
-  getBounds() {
-    return { x: this.x, y: this.y, width: this.width, height: this.height };
-  }
-
-  onCollide(player) {
-    if (this.collected) {
-      return { hurtPlayer: false, bouncePlayer: false, geoGained: 0, heal: 0 };
+  // 觸發：由 entityManager 在偵測到「頂撞」或「揮砍」時呼叫。
+  // 回傳是否成功觸發。
+  trigger(world) {
+    if (this.used) return false;
+    this.used = true;
+    this.bumpT = 0.18;
+    const fe = world.frameEvents;
+    fe.soundEvents.push('block-open');
+    // 噴出 2 金幣 + 1 能量球（由 manager 提供的生成回呼）
+    if (world.spawnCoin) {
+      world.spawnCoin(this.x + this.w * 0.3, this.y - 6, -1.5 - Math.random(), -7);
+      world.spawnCoin(this.x + this.w * 0.7, this.y - 6, 1.5 + Math.random(), -7.5);
     }
-    if (overlap(this.getBounds(), player.getBounds())) {
-      this.collected = true;
-      return {
-        hurtPlayer: false,
-        bouncePlayer: false,
-        geoGained: this.value,
-        heal: 0,
-      };
-    }
-    return { hurtPlayer: false, bouncePlayer: false, geoGained: 0, heal: 0 };
-  }
-}
-
-// ------------------------------------------------------------
-// SoulOrb：回血靈魂球（由 SoulTotem 噴出）。
-// 緩慢飄向玩家，接觸後治療。
-// ------------------------------------------------------------
-export class SoulOrb {
-  constructor(x, y, options = {}) {
-    this.x = x;
-    this.y = y;
-    this.width = 16;
-    this.height = 16;
-    this.heal = options.heal ?? 1;
-    this.collected = false;
-    this.t = Math.random() * Math.PI * 2;
-    this.vx = (Math.random() - 0.5) * 60;
-    this.vy = -(60 + Math.random() * 80);
-    this.attractRange = 140;
-    this.age = 0;
-    this.lifetime = 12; // 秒後消失
-  }
-
-  update(dt, mapGrid, player) {
-    if (this.collected) return;
-    this.age += dt;
-    this.t += dt;
-    if (this.age > this.lifetime) {
-      this.collected = true;
-      return;
-    }
-
-    // 先上飄後減速，再被玩家吸引
-    this.vy += 60 * dt; // 微重力（靈魂緩降）
-    if (player) {
-      const pc = centerOf(player);
-      const oc = centerOf(this);
-      const dist = Math.hypot(pc.x - oc.x, pc.y - oc.y);
-      if (dist < this.attractRange && dist > 1) {
-        this.vx += ((pc.x - oc.x) / dist) * 300 * dt;
-        this.vy += ((pc.y - oc.y) / dist) * 300 * dt;
-      }
-    }
-    // 阻尼
-    this.vx *= 1 - 1.2 * dt;
-    this.vy *= 1 - 1.2 * dt;
-    this.x += this.vx * dt;
-    this.y += this.vy * dt;
-
-    // 地形碰撞：防止穿透地板/牆壁（靈魂球不彈跳，僅阻擋）
-    const col = Math.floor((this.x + this.width / 2) / TILE);
-    const feetRow = Math.floor((this.y + this.height) / TILE);
-    if (this.vy > 0 && tileSolid(mapGrid, col, feetRow)) {
-      this.y = feetRow * TILE - this.height;
-      this.vy = 0;
-    }
-    const headRow = Math.floor(this.y / TILE);
-    if (this.vy < 0 && tileSolid(mapGrid, col, headRow)) {
-      this.y = (headRow + 1) * TILE;
-      this.vy = 0;
-    }
-    const sideRow = Math.floor((this.y + this.height / 2) / TILE);
-    const rightCol = Math.floor((this.x + this.width) / TILE);
-    const leftCol = Math.floor(this.x / TILE);
-    if (this.vx > 0 && tileSolid(mapGrid, rightCol, sideRow)) {
-      this.x = rightCol * TILE - this.width;
-      this.vx = 0;
-    } else if (this.vx < 0 && tileSolid(mapGrid, leftCol, sideRow)) {
-      this.x = (leftCol + 1) * TILE;
-      this.vx = 0;
-    }
-  }
-
-  draw(ctx) {
-    if (this.collected) return;
-    const cx = this.x + this.width / 2;
-    const cy = this.y + this.height / 2;
-    const pulse = 1 + Math.sin(this.t * 5) * 0.15;
-    ctx.save();
-
-    // 外圈光暈
-    const grad = ctx.createRadialGradient(cx, cy, 2, cx, cy, 14 * pulse);
-    grad.addColorStop(0, 'rgba(190,230,255,0.9)');
-    grad.addColorStop(1, 'rgba(120,180,255,0)');
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.arc(cx, cy, 14 * pulse, 0, Math.PI * 2);
-    ctx.fill();
-
-    // 核心
-    ctx.fillStyle = '#eaf6ff';
-    ctx.beginPath();
-    ctx.arc(cx, cy, 5 * pulse, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.restore();
-  }
-
-  getBounds() {
-    return { x: this.x, y: this.y, width: this.width, height: this.height };
-  }
-
-  onCollide(player) {
-    if (this.collected) {
-      return { hurtPlayer: false, bouncePlayer: false, geoGained: 0, heal: 0 };
-    }
-    if (overlap(this.getBounds(), player.getBounds())) {
-      this.collected = true;
-      return {
-        hurtPlayer: false,
-        bouncePlayer: false,
-        geoGained: 0,
-        heal: this.heal,
-      };
-    }
-    return { hurtPlayer: false, bouncePlayer: false, geoGained: 0, heal: 0 };
-  }
-}
-
-// ------------------------------------------------------------
-// SoulTotem：靈魂圖騰。被攻擊（hit()）或頂撞（onCollide 時
-// 玩家向上移動/揮劍）後噴出 Geo 與回血靈魂球。
-// 噴發後變成空殼（不再 solid）。
-// ------------------------------------------------------------
-export class SoulTotem {
-  constructor(x, y, options = {}) {
-    this.x = x;
-    this.y = y;
-    this.width = 28;
-    this.height = 42;
-    this.burst = false;        // 是否已噴發
-    this.solid = true;
-    this.pendingSpawns = [];   // 待世界層收取的子實體
-    this.t = Math.random() * Math.PI * 2;
-    this.geoCount = options.geoCount ?? 4;
-    this.orbCount = options.orbCount ?? 1;
-  }
-
-  /** 觸發噴發：生成 Geo 與 SoulOrb 至 pendingSpawns */
-  triggerBurst() {
-    if (this.burst) return false;
-    this.burst = true;
-    this.solid = false;
-    const cx = this.x + this.width / 2;
-    const cy = this.y + 8;
-    for (let i = 0; i < this.geoCount; i++) {
-      this.pendingSpawns.push(new Geo(cx - 7, cy, {
-        vx: (Math.random() - 0.5) * 220,
-        vy: -(160 + Math.random() * 180),
-      }));
-    }
-    for (let i = 0; i < this.orbCount; i++) {
-      this.pendingSpawns.push(new SoulOrb(cx - 8, cy, {
-        vx: (Math.random() - 0.5) * 80,
-        vy: -(80 + Math.random() * 60),
-      }));
+    if (world.spawnOrb) {
+      world.spawnOrb(this.x + this.w / 2 - 7, this.y - 10);
     }
     return true;
   }
 
-  /** 世界層於每幀呼叫，收取噴出的子實體 */
-  drainSpawns() {
-    const s = this.pendingSpawns;
-    this.pendingSpawns = [];
-    return s;
-  }
-
-  /** 被玩家攻擊時呼叫 */
-  hit() {
-    return this.triggerBurst();
-  }
-
-  update(dt, mapGrid, player) {
-    this.t += dt;
-  }
-
   draw(ctx) {
-    const { x, y, width, height } = this;
+    const bump = this.bumpT > 0 ? Math.sin((1 - this.bumpT / 0.18) * Math.PI) * 5 : 0;
+    const y = this.y - bump;
     ctx.save();
-
-    if (!this.burst) {
-      // 完整圖騰：發光石柱
-      const glow = 0.5 + Math.sin(this.t * 3) * 0.3;
-      ctx.fillStyle = `rgba(140,200,255,${0.15 + glow * 0.15})`;
+    if (this.used) {
+      // 用過：灰褐石塊 + 四角铆釘
+      ctx.fillStyle = '#8a6d3b';
       ctx.beginPath();
-      ctx.arc(x + width / 2, y + 10, 18, 0, Math.PI * 2);
+      ctx.roundRect(this.x + 1, y + 1, this.w - 2, this.h - 2, 4);
       ctx.fill();
-
-      ctx.fillStyle = '#39434f';
-      ctx.beginPath();
-      ctx.moveTo(x + 4, y + height);
-      ctx.lineTo(x + 2, y + 12);
-      ctx.quadraticCurveTo(x + width / 2, y - 4, x + width - 2, y + 12);
-      ctx.lineTo(x + width - 4, y + height);
-      ctx.closePath();
-      ctx.fill();
-
-      // 頂部靈魂核心
-      ctx.fillStyle = `rgba(170,220,255,${0.7 + glow * 0.3})`;
-      ctx.beginPath();
-      ctx.arc(x + width / 2, y + 10, 5 + glow * 2, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.strokeStyle = '#5c4726';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(this.x + 3, y + 3, this.w - 6, this.h - 6);
+      ctx.fillStyle = '#5c4726';
+      for (const [dx, dy] of [[6, 6], [this.w - 6, 6], [6, this.h - 6], [this.w - 6, this.h - 6]]) {
+        ctx.beginPath();
+        ctx.arc(this.x + dx, y + dy, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
     } else {
-      // 空殼殘骸
-      ctx.fillStyle = '#2c333d';
+      // 待觸發：金黃問問方塊 + 微光呼吸
+      const glow = 0.5 + 0.5 * Math.sin(this.glowT * 3);
+      ctx.fillStyle = '#f5a623';
       ctx.beginPath();
-      ctx.moveTo(x + 4, y + height);
-      ctx.lineTo(x + 6, y + height - 12);
-      ctx.lineTo(x + width - 6, y + height - 12);
-      ctx.lineTo(x + width - 4, y + height);
-      ctx.closePath();
+      ctx.roundRect(this.x + 1, y + 1, this.w - 2, this.h - 2, 4);
       ctx.fill();
+      ctx.fillStyle = `rgba(255,240,180,${0.15 + glow * 0.2})`;
+      ctx.beginPath();
+      ctx.roundRect(this.x + 3, y + 3, this.w - 6, this.h - 6, 3);
+      ctx.fill();
+      ctx.strokeStyle = '#a86f10';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(this.x + 3, y + 3, this.w - 6, this.h - 6);
+      // 問號
+      ctx.fillStyle = '#7a4a08';
+      ctx.font = `bold ${Math.floor(this.h * 0.6)}px monospace`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('?', this.x + this.w / 2, y + this.h / 2 + 1);
+      // 四角铆釘
+      ctx.fillStyle = '#a86f10';
+      for (const [dx, dy] of [[6, 6], [this.w - 6, 6], [6, this.h - 6], [this.w - 6, this.h - 6]]) {
+        ctx.beginPath();
+        ctx.arc(this.x + dx, y + dy, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
-
     ctx.restore();
-  }
-
-  getBounds() {
-    return { x: this.x, y: this.y, width: this.width, height: this.height };
-  }
-
-  /**
-   * 頂撞偵測：玩家由下往上撞（vy < 0 或 headBumpTimer > 0，
-   * 後者供「碰撞解析會先將 vy 歸零」的世界層使用）或正在揮劍時觸發噴發。
-   * 注意：Geo 與靈魂球是「噴出」的子實體，需透過 drainSpawns()
-   * 收取後由世界層加入，其 geoGained/heal 於子實體收集時計算。
-   */
-  onCollide(player) {
-    const pb = player.getBounds();
-    if (!overlap(pb, this.getBounds())) {
-      return { hurtPlayer: false, bouncePlayer: false, geoGained: 0, heal: 0 };
-    }
-    const upward = (player.velocity?.y ?? 0) < -40 || (player.headBumpTimer ?? 0) > 0;
-    const headButt = upward &&
-      pb.y + pb.height >= this.y + this.height - 6;
-    const attacking = !!player.isAttacking;
-    if (!this.burst && (headButt || attacking)) {
-      this.triggerBurst();
-      return { hurtPlayer: false, bouncePlayer: false, geoGained: 0, heal: 0, burst: true };
-    }
-    return { hurtPlayer: false, bouncePlayer: false, geoGained: 0, heal: 0 };
   }
 }
 
-// ------------------------------------------------------------
-// AbilityRelic：能力徽章道具。拾取後回傳 abilityGained 事件。
-// ------------------------------------------------------------
-export class AbilityRelic {
-  constructor(x, y, options = {}) {
-    this.x = x;
-    this.y = y;
-    this.width = 22;
-    this.height = 22;
-    this.ability = options.ability ?? 'dash';
-    this.label = options.label ?? '能力徽章';
+// =============================================================
+// PhysicsCoin — 物理金幣：重力彈跳 + 磁力吸引
+// =============================================================
+const COIN_GRAVITY = 0.35;
+const COIN_MAGNET_RANGE = 130;
+
+export class PhysicsCoin {
+  constructor(x, y, vx, vy) {
+    this.type = 'coin';
+    this.x = x; this.y = y;
+    this.w = 14; this.h = 14;
+    this.vx = vx; this.vy = vy;
+    this.grounded = false;
+    this.spin = Math.random() * Math.PI * 2;
+    this.life = 15;          // 15 秒後消失（最後 2 秒閃爍提示）
     this.collected = false;
-    this.t = Math.random() * Math.PI * 2;
+    this.remove = false;
   }
 
-  update(dt, mapGrid, player) {
-    this.t += dt;
+  get bounds() { return { x: this.x, y: this.y, w: this.w, h: this.h }; }
+
+  update(dt, world) {
+    if (this.collected) { this.remove = true; return; }
+    const { mapGrid, tileSize: ts, player } = world;
+    const f = dt * 60;
+    this.life -= dt;
+    if (this.life <= 0) { this.remove = true; return; }
+    this.spin += dt * 8;
+
+    // 磁力吸引：玩家靠近時導向玩家並忽略重力
+    let magnet = false;
+    if (player && !player.dead) {
+      const dx = player.centerX - this.centerX;
+      const dy = player.centerY - this.centerY;
+      const dist = Math.hypot(dx, dy);
+      if (dist < COIN_MAGNET_RANGE && dist > 1) {
+        magnet = true;
+        const pull = 0.7 * f;
+        this.vx += (dx / dist) * pull;
+        this.vy += (dy / dist) * pull;
+        const sp = Math.hypot(this.vx, this.vy);
+        if (sp > 9) { this.vx = this.vx / sp * 9; this.vy = this.vy / sp * 9; }
+      }
+    }
+
+    if (!magnet) {
+      // 重力 + 地面彈跳
+      this.vy += COIN_GRAVITY * f;
+      if (this.vy > 10) this.vy = 10;
+      // 垂直
+      const oldY = this.y;
+      this.y += this.vy * f;
+      this.grounded = false;
+      if (this.coinSolid(mapGrid, ts, oldY)) {
+        if (this.vy > 0) {
+          const r = Math.floor((this.y + this.h - 0.01) / ts);
+          this.y = r * ts - this.h;
+          this.vy = -this.vy * 0.55;      // 彈跳衰減
+          if (Math.abs(this.vy) < 1) this.vy = 0;
+          this.vx *= 0.85;                 // 地面摩擦
+          this.grounded = true;
+        } else {
+          const r = Math.floor(this.y / ts);
+          this.y = (r + 1) * ts;
+          this.vy = 0;
+        }
+      }
+      // 水平
+      const oldX = this.x;
+      this.x += this.vx * f;
+      if (this.coinSolid(mapGrid, ts, null)) {
+        this.x = oldX;
+        this.vx = -this.vx * 0.6;
+      }
+    } else {
+      // 磁力飛行時直接穿越（導向玩家路徑簡化）
+      this.x += this.vx * f;
+      this.y += this.vy * f;
+    }
+
+    // 拾取判定
+    if (player && !player.dead && overlap(this.bounds, player)) {
+      this.collected = true;
+      this.remove = true;
+      world.frameEvents.coinsGained += 1;
+      world.frameEvents.soundEvents.push('coin');
+    }
+  }
+
+  coinSolid(mapGrid, ts, oldY) {
+    const c0 = Math.floor(this.x / ts);
+    const c1 = Math.floor((this.x + this.w - 0.01) / ts);
+    const r0 = Math.floor(this.y / ts);
+    const r1 = Math.floor((this.y + this.h - 0.01) / ts);
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        if (tileSolid(mapGrid, c, r)) return true;
+      }
+    }
+    return false;
   }
 
   draw(ctx) {
-    if (this.collected) return;
-    const cx = this.x + this.width / 2;
-    const cy = this.y + this.height / 2 + Math.sin(this.t * 2.5) * 4;
+    // 最後 2 秒閃爍
+    if (this.life < 2 && Math.floor(this.life * 8) % 2 === 0) return;
+    const cx = this.x + this.w / 2;
+    const cy = this.y + this.h / 2;
+    const sx = Math.abs(Math.cos(this.spin)); // 旋轉壓扁效果
     ctx.save();
-
-    // 光暈
-    const glow = 0.5 + Math.sin(this.t * 4) * 0.3;
-    ctx.fillStyle = `rgba(255,230,140,${0.12 + glow * 0.12})`;
+    ctx.translate(cx, cy);
+    ctx.scale(Math.max(0.15, sx), 1);
+    ctx.fillStyle = '#ffd23e';
     ctx.beginPath();
-    ctx.arc(cx, cy, 18, 0, Math.PI * 2);
+    ctx.arc(0, 0, this.w / 2, 0, Math.PI * 2);
     ctx.fill();
-
-    // 徽章本體（菱形）
-    ctx.fillStyle = '#e8c76a';
-    ctx.beginPath();
-    ctx.moveTo(cx, cy - 10);
-    ctx.lineTo(cx + 10, cy);
-    ctx.lineTo(cx, cy + 10);
-    ctx.lineTo(cx - 10, cy);
-    ctx.closePath();
-    ctx.fill();
-    ctx.strokeStyle = '#8a6d2a';
+    ctx.strokeStyle = '#c9971a';
     ctx.lineWidth = 2;
     ctx.stroke();
-
-    // 中心紋路
-    ctx.fillStyle = '#5a4517';
+    ctx.fillStyle = '#fff2b0';
     ctx.beginPath();
-    ctx.arc(cx, cy, 3.5, 0, Math.PI * 2);
+    ctx.arc(-2, -2, 2.5, 0, Math.PI * 2);
     ctx.fill();
-
     ctx.restore();
   }
+}
 
-  getBounds() {
-    return { x: this.x, y: this.y, width: this.width, height: this.height };
+// =============================================================
+// EnergyOrb — 能量球：噴出後飄浮，追向玩家；拾取回 1 HP
+// =============================================================
+export class EnergyOrb {
+  constructor(x, y) {
+    this.type = 'orb';
+    this.x = x; this.y = y;
+    this.w = 14; this.h = 14;
+    this.vx = (Math.random() - 0.5) * 2;
+    this.vy = -4;
+    this.t = 0;
+    this.homing = false;
+    this.remove = false;
   }
 
-  onCollide(player) {
-    if (this.collected) {
-      return { hurtPlayer: false, bouncePlayer: false, geoGained: 0, heal: 0 };
+  get bounds() { return { x: this.x, y: this.y, w: this.w, h: this.h }; }
+
+  update(dt, world) {
+    const { player } = world;
+    const f = dt * 60;
+    this.t += dt;
+
+    if (!this.homing && this.t > 0.4) this.homing = true;
+
+    if (this.homing && player && !player.dead) {
+      const dx = player.centerX - this.centerX;
+      const dy = player.centerY - this.centerY;
+      const dist = Math.max(1, Math.hypot(dx, dy));
+      this.vx += (dx / dist) * 0.8 * f;
+      this.vy += (dy / dist) * 0.8 * f;
+      const sp = Math.hypot(this.vx, this.vy);
+      if (sp > 8) { this.vx = this.vx / sp * 8; this.vy = this.vy / sp * 8; }
+    } else {
+      this.vy += 0.15 * f; // 輕微重力飄浮
     }
-    if (overlap(this.getBounds(), player.getBounds())) {
-      this.collected = true;
-      return {
-        hurtPlayer: false,
-        bouncePlayer: false,
-        geoGained: 0,
-        heal: 0,
-        abilityGained: this.ability,
-        label: this.label,
-      };
+    this.x += this.vx * f;
+    this.y += this.vy * f;
+
+    if (player && !player.dead && overlap(this.bounds, player)) {
+      // 拾取：回 1 HP（上限 maxHp）
+      if (player.hp < player.maxHp) player.hp += 1;
+      world.frameEvents.healed = (world.frameEvents.healed || 0) + 1;
+      world.frameEvents.soundEvents.push('orb');
+      this.remove = true;
     }
-    return { hurtPlayer: false, bouncePlayer: false, geoGained: 0, heal: 0 };
+    // 超過 8 秒未拾取則消失
+    if (this.t > 8) this.remove = true;
+  }
+
+  draw(ctx) {
+    const cx = this.x + this.w / 2;
+    const cy = this.y + this.h / 2;
+    const pulse = 0.7 + 0.3 * Math.sin(this.t * 8);
+    ctx.save();
+    // 光暈
+    const grad = ctx.createRadialGradient(cx, cy, 1, cx, cy, 12);
+    grad.addColorStop(0, `rgba(140,220,255,${0.9 * pulse})`);
+    grad.addColorStop(1, 'rgba(140,220,255,0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 12, 0, Math.PI * 2);
+    ctx.fill();
+    // 核心
+    ctx.fillStyle = '#bfeaff';
+    ctx.beginPath();
+    ctx.arc(cx, cy, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
   }
 }
+
+export { overlap };
