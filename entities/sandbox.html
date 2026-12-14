@@ -27,6 +27,8 @@
     <kbd>↓</kbd>+<kbd>J</kbd> 空洞騎士下劈（命中怪物/蘑菇 → Pogo 高彈跳）
     <kbd>↑</kbd>+<kbd>J</kbd> 上劈
     <kbd>R</kbd> 重置沙盒
+    <kbd>H</kbd> 切換除錯判定盒（紅=傷害盒／藍=受擊盒／綠=可站立機構／黃圈=偵測範圍）
+    <kbd>K</kbd> 觸發奇蹟時間金幣雨
     <br>
     第二階段：靠近逃脫平台會被甩落｜荊棘地刺紅色警告後伸出｜
     紅色閃爍的栗子蟲死亡後爆炸（波及附近怪物）｜帶刺甲的栗子蟲死亡後分裂｜
@@ -152,6 +154,9 @@ addEventListener('keydown', e => {
   if (!e.repeat) {
     if (k === 'j') trySlash();
     if (k === 'r') resetWorld();
+    // Phase 3 展示鍵：H 切換除錯判定盒；K 觸發奇蹟時間金幣雨
+    if (k === 'h' && manager) manager.debugHitboxes = !manager.debugHitboxes;
+    if (k === 'k' && manager) manager.triggerWonder(15.0);
     // 跳躍：地面起跳（jumpCount=1）；滯空且 jumpCount<2 → 二段跳（vy=-420 + 腳下白色氣環）
     if ([' ', 'z', 'arrowup', 'w'].includes(k) && player && !player.dead) {
       if (player.onGround) {

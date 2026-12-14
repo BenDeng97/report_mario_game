@@ -44,6 +44,17 @@ function overlap(a, b) {
          a.y < b.y + b.h && a.y + a.h > b.y;
 }
 
+// Phase 3 非對稱判定盒：以中心為基準縮放包圍盒（k>1 放大、k<1 縮小）
+function scaleBox(b, k) {
+  const w = b.w * k, h = b.h * k;
+  return {
+    x: b.x + b.w / 2 - w / 2,
+    y: b.y + b.h / 2 - h / 2,
+    w, h,
+    dir: b.dir,
+  };
+}
+
 const STOMP_BOUNCE = -480;  // 踩踏後小彈跳（px/s）
 const POGO_BOUNCE = -720;   // 下劈 Pogo 高彈跳（px/s）
 const WONDER_JUMP_EVERY = 1.2; // 奇蹟時間：同步跳間隔（秒）
@@ -67,6 +78,7 @@ export class EntityManager {
     this.wonderSyncT = 0;     // 同步跳計時
     this.wonderCoinT = 0;     // 金幣雨計時
     this.lastFrameEvents = null;
+    this.debugHitboxes = false;  // Phase 3：除錯判定盒顯示開關（sandbox 以 H 鍵切換）
   }
 
   // ---- 生成 ----
@@ -140,16 +152,40 @@ export class EntityManager {
       spawnDebris: (x, y, vx, vy, color) => this.particles.push({
         x, y, vx, vy, life: 0.6 + Math.random() * 0.4, color: color || '#999', size: 2 + Math.random() * 3,
       }),
-      setWonder: (secs) => {
-        this.wonderTimer = secs;
-        this.wonderSyncT = WONDER_JUMP_EVERY;  // 首次同步跳於 1.2s 後
-        this.wonderCoinT = WONDER_COIN_EVERY;  // 首場金幣雨於 0.8s 後
-      },
+      setWonder: (secs) => this.triggerWonder(secs),
+    };
+  }
+
+  // Phase 3 相容適配：不同成員的玩家實作物件欄位名稱不統一
+  // （w/width、h/height、vx/velX、vy/velY），此處正規化為 EntityManager 內部
+  // 慣用名稱。回傳「唯讀檢視物件」：只複製欄位、不回寫任何狀態到原 player
+  // （邊界契約：entities 不寫玩家狀態；遊戲端仍持有並更新自己的 player）。
+  _normalizePlayer(rawPlayer) {
+    if (!rawPlayer) return null;
+    const p = rawPlayer;
+    const w = p.w ?? p.width ?? 24;
+    const h = p.h ?? p.height ?? 44;
+    return {
+      x: p.x ?? 0,
+      y: p.y ?? 0,
+      w,
+      h,
+      vx: p.vx ?? p.velX ?? 0,
+      vy: p.vy ?? p.velY ?? 0,
+      hp: p.hp ?? 0,
+      maxHp: p.maxHp ?? 3,
+      invuln: p.invuln ?? 0,
+      dead: p.dead ?? false,
+      attackBox: p.attackBox ?? null,
+      attackDir: p.attackDir ?? null,
+      centerX: p.centerX ?? p.x + w / 2,
+      centerY: p.centerY ?? p.y + h / 2,
     };
   }
 
   // ---- 主更新 ----
-  update(dt, mapGrid, player) {
+  update(dt, mapGrid, rawPlayer) {
+    const player = this._normalizePlayer(rawPlayer);
     const frameEvents = {
       knockback: null,
       bounceVy: null,    // 建議施加給玩家的垂直速度（踩踏/Pogo/蘑菇；由遊戲端套用）
@@ -167,7 +203,12 @@ export class EntityManager {
     const world = this._makeWorld(mapGrid, player, frameEvents);
 
     // 1) 更新所有實體
-    for (const e of this.enemies) e.update(dt, world);
+    // Phase 3：距離玩家水平 >850px 的存活怪物暫停 AI 移動（防止關卡預啟動掉落）；
+    //        死亡實體（爆炸/分裂動畫）仍持續更新以播完生命周期。
+    for (const e of this.enemies) {
+      if (!e.dead && player && Math.abs(e.centerX - player.centerX) > 850) continue;
+      e.update(dt, world);
+    }
     for (const it of this.items) it.update(dt, world);
     for (const c of this.coins) c.update(dt, world);
     for (const o of this.orbs) o.update(dt, world);
@@ -187,10 +228,10 @@ export class EntityManager {
       this.resolveInteractions(player, world, frameEvents);
     }
 
-    // 3) 清理移除標記
+    // 3) 清理移除標記（Phase 3 強化：墜出世界的金幣一併回收）
     this.enemies = this.enemies.filter(e => !e.remove);
     this.items = this.items.filter(i => !i.remove);
-    this.coins = this.coins.filter(c => !c.remove);
+    this.coins = this.coins.filter(c => !c.remove && c.y <= 1200);
     this.orbs = this.orbs.filter(o => !o.remove);
     this.traps = this.traps.filter(t => !t.remove);
 
@@ -285,6 +326,13 @@ export class EntityManager {
     }
   }
 
+  // Phase 3：公開觸發奇蹟時間（WonderSeed 拾取 / sandbox K 鍵展示用）
+  triggerWonder(secs = 15.0) {
+    this.wonderTimer = secs;
+    this.wonderSyncT = WONDER_JUMP_EVERY;  // 首次同步跳於 1.2s 後
+    this.wonderCoinT = WONDER_COIN_EVERY;  // 首場金幣雨於 0.8s 後
+  }
+
   // ---- 爆炸閃光計時 ----
   updateFlashes(dt) {
     for (const fl of this.flashes) fl.t -= dt;
@@ -302,12 +350,17 @@ export class EntityManager {
   // ----  combat：踩踏 / 揮砍 / 接觸傷害 ----
   resolveCombat(player, fe) {
     const attackBox = player.attackBox || null;
+    // Phase 3 非對稱判定盒：玩家攻擊/踩踏判定 ×1.15 放大（手感寬容）、
+    // 怪物接觸傷害 hurtbox ×0.8 縮小（避免擦邊誤傷）
+    const playerHitBox = attackBox ? scaleBox(attackBox, 1.15) : null;
+    const stompBox = scaleBox(player, 1.15);
 
     for (const enemy of this.enemies) {
       if (enemy.dead) continue;
+      const enemyHurtBox = scaleBox(enemy, 0.8);
 
       // (1) 瑪利歐式踩踏：玩家下落中且腳部位於怪物上半部
-      if (player.vy > 0 && overlap(player, enemy) &&
+      if (player.vy > 0 && overlap(stompBox, enemy) &&
           (player.y + player.h) - enemy.y < enemy.h * 0.6) {
         const hit = enemy.hurt(1, player.centerX, 'stomp', fe);
         if (hit) {
@@ -318,9 +371,9 @@ export class EntityManager {
       }
 
       // (2) 空洞騎士式揮砍：attackBox 重疊
-      if (attackBox && overlap(attackBox, enemy)) {
+      if (playerHitBox && overlap(playerHitBox, enemy)) {
         const method = attackBox.dir === 'DOWN' ? 'downslash' : 'slash';
-        const hit = enemy.hurt(1, player.centerX, method, fe);
+        const hit = enemy.hurt(1, player.centerX, method, fe, attackBox.dir);
         if (hit) {
           // 視覺：命中點新月弧；下劈另加 Pogo 衝擊波環 + 向上氣爆粒子
           this.slashes.push({
@@ -355,7 +408,8 @@ export class EntityManager {
 
       // (3) 接觸傷害：玩家未無敵、非踩踏中、怪物非受擊無敵中
       //     fe.damage === 0 守衛：同幀多隻怪物不重複計傷（無敵由遊戲端套用傷害後設定）
-      if (player.invuln <= 0 && fe.damage === 0 && overlap(player, enemy) &&
+      //     Phase 3：怪物 hurtbox ×0.8 縮小，擦邊不誤傷
+      if (player.invuln <= 0 && fe.damage === 0 && overlap(player, enemyHurtBox) &&
           enemy.invuln <= 0 && player.vy <= 0) {
         fe.damage = 1; // 遊戲端套用：HP -1、player.invuln = 無敵秒數
         fe.hurtPlayer = true;
@@ -522,6 +576,52 @@ export class EntityManager {
       ctx.fillRect(p.x, p.y, p.size, p.size);
       ctx.restore();
     }
+    // Phase 3 除錯判定盒（H 鍵切換）
+    if (this.debugHitboxes) this._drawDebugHitboxes(ctx);
+  }
+
+  // ---- Phase 3 除錯視覺 ----
+  // 紅＝怪物傷害盒（接觸 hurtbox ×0.8）、藍＝怪物受擊盒（本體包圍盒）、
+  // 綠＝可站立機構（isSolid() 陷阱）、黃虛線圓＝偵測範圍、頭頂狀態文字。
+  _drawDebugHitboxes(ctx) {
+    ctx.save();
+    ctx.lineWidth = 1.5;
+    ctx.font = '10px monospace';
+    ctx.textAlign = 'center';
+    for (const e of this.enemies) {
+      if (e.dead) continue;
+      // 藍：受擊盒（本體）
+      ctx.strokeStyle = 'rgba(80,160,255,0.9)';
+      ctx.strokeRect(e.x, e.y, e.w, e.h);
+      // 紅：傷害盒（×0.8 縮小）
+      const hb = scaleBox(e, 0.8);
+      ctx.strokeStyle = 'rgba(255,70,60,0.9)';
+      ctx.strokeRect(hb.x, hb.y, hb.w, hb.h);
+      // 黃虛線圓：偵測範圍
+      const dr = e instanceof ShieldGuard ? e.detectRange
+               : e instanceof WingedFlyer ? e.CHASE_RANGE : 0;
+      if (dr > 0) {
+        ctx.setLineDash([5, 4]);
+        ctx.strokeStyle = 'rgba(255,215,94,0.75)';
+        ctx.beginPath();
+        ctx.arc(e.centerX, e.centerY, dr, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      // 頭頂狀態文字（置於血條上方）
+      if (e.state) {
+        ctx.fillStyle = '#ffe9a0';
+        ctx.fillText(e.state, e.centerX, e.y - 28);
+      }
+    }
+    // 綠：可站立機構
+    for (const t of this.traps) {
+      if (typeof t.isSolid === 'function' && t.isSolid()) {
+        ctx.strokeStyle = 'rgba(90,230,120,0.9)';
+        ctx.strokeRect(t.x, t.y, t.w, t.h);
+      }
+    }
+    ctx.restore();
   }
 
   // ---- 戰鬥 UI ----
@@ -586,8 +686,8 @@ export class EntityManager {
       ctx.stroke();
     }
 
-    // ---- 盾 icon（ShieldGuard 持盾狀態）----
-    if (e instanceof ShieldGuard && e.state !== 'COOLDOWN') {
+    // ---- 盾 icon（ShieldGuard 持盾狀態；硬直/暈眩時不顯示）----
+    if (e instanceof ShieldGuard && e.state !== 'COOLDOWN' && e.state !== 'STAGGERED') {
       const ix = sx + barW + 6, iy = y0 + segH / 2;
       ctx.fillStyle = '#9aa3b5';
       ctx.strokeStyle = '#4a5160';
@@ -710,15 +810,19 @@ export class EntityManager {
 
     // ---- 狀態標籤 ----
     ctx.font = 'bold 10px monospace';
-    const staggered = g.state === 'COOLDOWN';
+    const staggered = g.state === 'COOLDOWN' || g.state === 'STAGGERED';
+    const blocked = g.state === 'BLOCKED';
     if (staggered) {
       ctx.fillStyle = '#ffd76a';
       ctx.fillText('[Staggered]', viewW / 2 - 52, by + bh + 14);
+    } else if (blocked) {
+      ctx.fillStyle = '#ffe9a0';
+      ctx.fillText('[Guard]', viewW / 2 - 52, by + bh + 14);
     } else {
       ctx.fillStyle = '#9ad0ff';
       ctx.fillText('[Shield Active]', viewW / 2 - 52, by + bh + 14);
     }
-    if (!staggered) {
+    if (!staggered && !blocked) {
       // 預備衝刺提示
       if (g.state === 'TELEGRAPH') {
         ctx.fillStyle = '#ffb43c';

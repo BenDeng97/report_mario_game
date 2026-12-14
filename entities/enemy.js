@@ -54,6 +54,31 @@ const EXPLOSIVE_EXPLODING_T = 0.25; // EXPLODING 秒數（爆炸圓動畫）
 const EXPLOSIVE_RADIUS = 85;       // 爆炸半徑 px
 const EXPLOSIVE_DMG = 2;           // 爆炸傷害
 
+// ---- Phase 3：平滑加減速工具 ----
+// 指數趨近目標值：移動怪物加減速一律走此插值，避免速度瞬間反轉。
+// rate 越大收斂越快；差距小於 2px/s 時直接吸附目標，避免永遠差一點。
+function approach(cur, target, rate, dt) {
+  const next = cur + (target - cur) * (1 - Math.exp(-rate * dt));
+  return Math.abs(next - target) < 2 ? target : next;
+}
+
+// 四角星（暈眩星星用）
+function drawStar(ctx, x, y, r, color) {
+  ctx.save();
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const rad = i % 2 === 0 ? r : r * 0.42;
+    const a = -Math.PI / 2 + i * Math.PI / 4;
+    const px = x + Math.cos(a) * rad;
+    const py = y + Math.sin(a) * rad;
+    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
 // =============================================================
 // Enemy 基底：重力、地格碰撞、受擊處理、死亡壓扁
 // =============================================================
@@ -292,11 +317,11 @@ export class PatrolCrawler extends Enemy {
     this.tickTimers(dt, world);
     this.walkT += dt * 12;
 
-    // 巡邏方向（擊退期間不主動移動）
+    // 巡邏方向（擊退期間不主動移動）；平滑加減速、轉向不瞬間反轉
     if (this.kbVx === 0 && this.invuln <= 0.25) {
-      this.vx = this.facing * this.speed;
+      this.vx = approach(this.vx, this.facing * this.speed, 10, dt);
     } else {
-      this.vx = 0;
+      this.vx = approach(this.vx, 0, 12, dt);
     }
 
     this.moveX(this.vx * dt, mapGrid, ts);
@@ -444,7 +469,8 @@ export class WingedFlyer extends Enemy {
       const dx = player.centerX - this.centerX;
       const dy = player.centerY - this.centerY;
       const dist = Math.hypot(dx, dy);
-      if (this.state === 'IDLE' && dist < this.CHASE_RANGE) this.state = 'CHASE';
+      // Phase 3：水平距離 + 垂直高度差 85px 內才鎖定俯衝
+      if (this.state === 'IDLE' && dist < this.CHASE_RANGE && Math.abs(dy) < 85) this.state = 'CHASE';
       if (this.state === 'CHASE' && dist > this.LEAVE_RANGE) this.state = 'IDLE';
     }
 
@@ -593,10 +619,14 @@ export class WingedFlyer extends Enemy {
 // ShieldGuard — 重甲衝鋒怪（代號 9）
 // 狀態機：PATROL → TELEGRAPH(0.6s 閃白蓄力) → CHARGE(0.5s 高速衝刺)
 //         → COOLDOWN(1.0s 硬直) → PATROL
+// Phase 3：正面水平揮砍 → BLOCKED(0.5s 舉盾格擋、0 傷害、玩家擊退)；
+//          來自背後的攻擊 / 下劈 / 踩踏 → STAGGERED(1.2s 暈眩星星、可受傷害)
 // =============================================================
 const SG_TELEGRAPH = 0.6;
 const SG_CHARGE = 0.5;
 const SG_COOLDOWN = 1.0;
+const SG_BLOCKED = 0.5;      // 格擋姿態持續秒數
+const SG_STAGGERED = 1.2;    // 暈眩硬直秒數
 
 export class ShieldGuard extends Enemy {
   constructor(x, y, tileSize) {
@@ -610,13 +640,65 @@ export class ShieldGuard extends Enemy {
     this.vx = -this.speed;
     this.walkT = 0;
     this.turnCooldown = 0; // 巡邏轉向冷卻（避免崖邊/牆角抖動）
+    this.blockSparks = []; // 格擋黃色火花（Phase 3）
+    this.detectRange = 240; // 水平偵測半徑（px；除錯圈顯示用）
   }
 
   setState(s) {
     this.state = s;
     this.stateT = s === 'TELEGRAPH' ? SG_TELEGRAPH
                 : s === 'CHARGE' ? SG_CHARGE
-                : s === 'COOLDOWN' ? SG_COOLDOWN : 0;
+                : s === 'COOLDOWN' ? SG_COOLDOWN
+                : s === 'BLOCKED' ? SG_BLOCKED
+                : s === 'STAGGERED' ? SG_STAGGERED : 0;
+  }
+
+  // Phase 3：格擋/暈眩判定入口。
+  // attackDir（選填）：攻擊來源方向 'LEFT'|'RIGHT'|'UP'|'DOWN'（爆炸等無方向來源不傳）。
+  //   - 正面水平揮砍（PATROL/TELEGRAPH 中）→ BLOCKED：0 傷害、盾面火花、玩家擊退
+  //   - 來自背後 / 下劈 / 踩踏 → 正常傷害 + STAGGERED 暈眩硬直
+  //   - 其餘（上劈、爆炸）→ 一般受擊
+  hurt(dmg, fromX, method, frameEvents, attackDir) {
+    if (this.dead || this.invuln > 0) return false;
+
+    const frontal = (fromX - this.centerX) * this.facing > 0;
+    const horizontal = attackDir === 'LEFT' || attackDir === 'RIGHT';
+    if (method === 'slash' && horizontal && frontal &&
+        (this.state === 'PATROL' || this.state === 'TELEGRAPH')) {
+      // ---- 盾反格擋 ----
+      this.setState('BLOCKED');
+      this.invuln = 0.35;
+      this.hitFlash = 0;
+      // 盾面位置噴發黃色火花
+      const shieldX = this.facing > 0 ? this.x + this.w : this.x;
+      const shieldY = this.y + this.h * 0.45;
+      const baseAng = this.facing > 0 ? 0 : Math.PI;
+      for (let i = 0; i < 9; i++) {
+        const ang = baseAng + (Math.random() - 0.5) * Math.PI * 0.9;
+        const sp = 70 + Math.random() * 150;
+        this.blockSparks.push({
+          x: shieldX, y: shieldY + (Math.random() - 0.5) * 12,
+          vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp - 50,
+          life: 0.22 + Math.random() * 0.2,
+        });
+      }
+      // 玩家被盾面彈開（frameEvents 輸出、遊戲端套用）
+      const dir = fromX > this.centerX ? 1 : -1;
+      frameEvents.knockback = { vx: dir * 360, vy: -360 };
+      frameEvents.hitStopFrames = Math.max(frameEvents.hitStopFrames, 4);
+      frameEvents.soundEvents.push('guard-block');
+      return true;
+    }
+
+    // ---- 一般受擊；背後/下劈/踩踏額外進入 STAGGERED ----
+    const staggered = (method === 'slash' && horizontal && !frontal) ||
+                      method === 'downslash' || method === 'stomp';
+    const hit = super.hurt(dmg, fromX, method, frameEvents);
+    if (hit && staggered && !this.dead) {
+      this.setState('STAGGERED');
+      frameEvents.soundEvents.push('guard-stagger');
+    }
+    return hit;
   }
 
   update(dt, world) {
@@ -626,9 +708,19 @@ export class ShieldGuard extends Enemy {
     this.stateT -= dt;
     this.walkT += dt * 9;
 
+    // 格擋火花計時（px/s 積分、輕重力）
+    for (const s of this.blockSparks) {
+      s.life -= dt;
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      s.vy += 520 * dt;
+    }
+    this.blockSparks = this.blockSparks.filter(s => s.life > 0);
+
     switch (this.state) {
       case 'PATROL': {
-        this.vx = this.facing * this.speed;
+        // 平滑加減速：速度指數趨近巡邏速度，轉向不瞬間反轉
+        this.vx = approach(this.vx, this.facing * this.speed, 10, dt);
         this.moveX(this.vx * dt, mapGrid, ts);
         if (this.turnCooldown > 0) this.turnCooldown -= dt;
         else if (this.hitWall) { this.facing *= -1; this.turnCooldown = 0.2; }
@@ -636,16 +728,30 @@ export class ShieldGuard extends Enemy {
           this.facing *= -1;
           this.turnCooldown = 0.2;
         }
-        // 偵測玩家：水平 240px 內、高度差 60px 內 → 進入 TELEGRAPH
+        // 偵測玩家：水平 240px 內、高度差 85px 內（Phase 3 統一垂直偵測上限）
         if (player && !player.dead && this.kbVx === 0) {
           const dx = Math.abs(player.centerX - this.centerX);
           const dy = Math.abs(player.centerY - this.centerY);
-          if (dx < 240 && dy < 60) {
+          if (dx < this.detectRange && dy < 85) {
             this.lockedDir = player.centerX > this.centerX ? 1 : -1;
             this.facing = this.lockedDir;
             this.setState('TELEGRAPH');
           }
         }
+        break;
+      }
+      case 'BLOCKED': {
+        // 舉盾格擋：滑行減速至停止
+        this.vx = approach(this.vx, 0, 14, dt);
+        this.moveX(this.vx * dt, mapGrid, ts);
+        if (this.stateT <= 0) this.setState('PATROL');
+        break;
+      }
+      case 'STAGGERED': {
+        // 暈眩硬直：頭頂暈眩星星（見 draw）、緩慢減速
+        this.vx = approach(this.vx, 0, 10, dt);
+        this.moveX(this.vx * dt, mapGrid, ts);
+        if (this.stateT <= 0) this.setState('PATROL');
         break;
       }
       case 'TELEGRAPH': {
@@ -659,7 +765,8 @@ export class ShieldGuard extends Enemy {
         break;
       }
       case 'CHARGE': {
-        this.vx = this.lockedDir * this.chargeSpeed;
+        // 平滑加速至衝刺速度
+        this.vx = approach(this.vx, this.lockedDir * this.chargeSpeed, 12, dt);
         this.facing = this.lockedDir;
         this.moveX(this.vx * dt, mapGrid, ts);
         if (this.hitWall) {
@@ -673,7 +780,9 @@ export class ShieldGuard extends Enemy {
         break;
       }
       case 'COOLDOWN': {
-        this.vx = 0;
+        // 平滑減速至停止
+        this.vx = approach(this.vx, 0, 10, dt);
+        this.moveX(this.vx * dt, mapGrid, ts);
         if (this.stateT <= 0) this.setState('PATROL');
         break;
       }
@@ -701,7 +810,7 @@ export class ShieldGuard extends Enemy {
     // HK 風重甲衛：角盔 + 尖刺背甲 + 長矛 + 鐵盾；四狀態姿態
     const f = this.facing;
     const cx = x + w / 2;
-    const dazed = this.state === 'COOLDOWN';
+    const dazed = this.state === 'COOLDOWN' || this.state === 'STAGGERED';
     const charging = this.state === 'CHARGE';
     const droop = dazed ? 3 : 0; // 硬直：低頭姿態
 
@@ -858,8 +967,8 @@ export class ShieldGuard extends Enemy {
       }
     }
 
-    // ---- 鐵盾（CHARGE 時前推）----
-    const adv = charging ? 7 : 0;
+    // ---- 鐵盾（CHARGE 時前推；BLOCKED 時更前推舉盾）----
+    const adv = charging ? 7 : this.state === 'BLOCKED' ? 5 : 0;
     const sx = f > 0 ? x + w - 5 + adv : x - 4 - adv;
     ctx.fillStyle = '#7d8494';
     ctx.beginPath();
@@ -874,6 +983,25 @@ export class ShieldGuard extends Enemy {
     ctx.arc(sx + 4.5, y + 15 + droop, 1.2, 0, Math.PI * 2);
     ctx.arc(sx + 4.5, y + h - 13, 1.2, 0, Math.PI * 2);
     ctx.fill();
+
+    // ---- STAGGERED：頭頂三顆環繞暈眩星星 ----
+    if (this.state === 'STAGGERED' && !this.dead) {
+      for (let i = 0; i < 3; i++) {
+        const a = this.walkT * 2.4 + i * (Math.PI * 2 / 3);
+        drawStar(ctx, cx + Math.cos(a) * 15, y - 9 + Math.sin(a) * 4.5,
+          4.4, '#ffd75e');
+      }
+    }
+
+    // ---- BLOCKED：盾面黃色火花 ----
+    for (const s of this.blockSparks) {
+      ctx.globalAlpha = Math.max(0, Math.min(1, s.life / 0.22));
+      ctx.fillStyle = '#ffd75e';
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, 1.4 + s.life * 5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
 
     ctx.restore();
     this.drawFlash(ctx);
