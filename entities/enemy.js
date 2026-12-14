@@ -1,14 +1,23 @@
 // =============================================================
 // entities/enemy.js — 怪物實體（瑪利歐外觀 × 空洞騎士行為節奏）
 //
-// 速度單位：px/frame @60fps。套用時一律乘 f = dt * 60，
-// 因此任何幀率下物理結果一致（BounceMushroom 的 vy:-16 等規格值即為幀單位）。
+// 速度單位：px/s（每秒像素）。位移一律以 dt 秒積分（x += vx * dt），
+// 因此任何幀率下物理結果一致。
 //
 // 地圖代號（與 entityManager.spawnFromMap 對應）：
 //   3 = PatrolCrawler（巡邏栗子蟲）
 //   8 = WingedFlyer（巡弋飛行怪）
 //   9 = ShieldGuard（重甲衝鋒怪）
 //   （固體地形代號 = 1；其他代號視為非固體）
+//
+// 詞綴系統（affix 屬性，由關卡端/沙盒設定）：
+//   'NONE'      — 無詞綴
+//   'EXPLOSIVE' — 死亡時進入 0.35s PRIMING（慣性滑行減速、體型 1.0→1.25
+//                 放大、紅白高頻閃爍）→ 0.25s EXPLODING（紅色爆炸圓半徑
+//                 15→85px、alpha 0.8→0），對 85px 內「其他怪物」造成 2 點
+//                 傷害並擊退（不波及玩家）；動畫播完才移除本體。
+//   'SPLITTER'  — 死亡時在原位置生成 2 隻巡邏栗子蟲
+//                 （0.6x 尺寸、1.3x 速度、無詞綴）
 //
 // 每隻怪物共用：
 //   - hp / maxHp
@@ -36,8 +45,14 @@ function overlap(a, b) {
          a.y < b.y + b.h && a.y + a.h > b.y;
 }
 
-const GRAVITY = 0.5;      // px/frame²
-const MAX_FALL = 14;      // 終端速度
+const GRAVITY = 1800;     // px/s²
+const MAX_FALL = 840;     // 終端速度 px/s
+
+// ---- EXPLOSIVE 詞綴規格 ----
+const EXPLOSIVE_PRIMING_T = 0.35;  // PRIMING 秒數（慣性滑行 + 放大 + 閃爍）
+const EXPLOSIVE_EXPLODING_T = 0.25; // EXPLODING 秒數（爆炸圓動畫）
+const EXPLOSIVE_RADIUS = 85;       // 爆炸半徑 px
+const EXPLOSIVE_DMG = 2;           // 爆炸傷害
 
 // =============================================================
 // Enemy 基底：重力、地格碰撞、受擊處理、死亡壓扁
@@ -57,6 +72,11 @@ export class Enemy {
     this.invuln = 0;           // 受擊無敵計時
     this.kbVx = 0; this.kbVy = 0; // 擊退殘速
     this.remove = false;
+    // 詞綴系統：'NONE' | 'EXPLOSIVE' | 'SPLITTER'
+    this.affix = 'NONE';
+    this.explState = null;  // EXPLOSIVE：'PRIMING' | 'EXPLODING' | null
+    this.explT = 0;         // EXPLOSIVE：目前階段剩餘秒數
+    this._splitDone = false;   // SPLITTER：是否已生成子怪
   }
 
   get bounds() { return { x: this.x, y: this.y, w: this.w, h: this.h }; }
@@ -71,29 +91,44 @@ export class Enemy {
     this.hitFlash = 0.15;
     this.invuln = 0.4;
     const dir = this.centerX < fromX ? -1 : 1; // 從攻擊者方向往外飛
-    this.kbVx = dir * (method === 'stomp' ? 2 : 4.5);
-    if (method !== 'stomp') this.kbVy = -2.5;
+    this.kbVx = dir * (method === 'stomp' ? 120 : 270); // px/s
+    if (method !== 'stomp') this.kbVy = -150;
     frameEvents.soundEvents.push(this.hp <= 0 ? 'enemy-defeat' : 'enemy-hit');
     if (this.hp <= 0) {
       this.dead = true;
       this.squashT = 0.35;
       this.vx = 0;
+      // EXPLOSIVE：死亡進入 PRIMING（慣性滑行 + 放大閃爍），之後才爆炸
+      if (this.affix === 'EXPLOSIVE') {
+        this.explState = 'PRIMING';
+        this.explT = EXPLOSIVE_PRIMING_T;
+      }
     }
     return true;
   }
 
-  // 計時器衰減（閃白/無敵/擊退）
-  tickTimers(dt) {
-    const f = dt * 60;
+  // 計時器衰減（閃白/無敵）＋擊退殘速套用
+  tickTimers(dt, world) {
     if (this.hitFlash > 0) this.hitFlash -= dt;
     if (this.invuln > 0) this.invuln -= dt;
-    // 擊退衰減
-    this.x += this.kbVx * f;
-    this.y += this.kbVy * f;
-    this.kbVx *= Math.pow(0.85, f);
-    this.kbVy *= Math.pow(0.85, f);
-    if (Math.abs(this.kbVx) < 0.05) this.kbVx = 0;
-    if (Math.abs(this.kbVy) < 0.05) this.kbVy = 0;
+    this.applyKnockback(dt, world);
+  }
+
+  // 擊退殘速：指數衰減；水平方向帶碰撞感知（撞牆即停、沿牆滑行）。
+  // 單位 px/s，以 dt 積分，任何幀率結果一致。
+  applyKnockback(dt, world) {
+    if (this.kbVx === 0 && this.kbVy === 0) return;
+    const { mapGrid, tileSize: ts } = world;
+    if (this.kbVx !== 0) {
+      this.moveX(this.kbVx * dt, mapGrid, ts);
+      this.kbVx *= Math.pow(0.85, dt * 60);
+      if (Math.abs(this.kbVx) < 3) this.kbVx = 0;
+    }
+    if (this.kbVy !== 0) {
+      this.y += this.kbVy * dt;
+      this.kbVy *= Math.pow(0.85, dt * 60);
+      if (Math.abs(this.kbVy) < 3) this.kbVy = 0;
+    }
   }
 
   // 地格重疊檢查（目前包圍盒是否嵌入固體磚）
@@ -124,19 +159,15 @@ export class Enemy {
     return false;
   }
 
-  // 垂直移動 + 落地/頂棚判定（含重力）
-  moveY(dy, mapGrid, ts, applyGravity = true) {
-    if (applyGravity) {
-      this.vy += GRAVITY * (dy === null ? 0 : 1);
-    }
+  // 垂直移動 + 落地/頂棚判定（重力由呼叫端以 px/s² 套用）
+  moveY(dy, mapGrid, ts) {
     this.grounded = false;
     if (dy === null) return;
-    const oldY = this.y;
     this.y += dy;
     if (this.solidOverlap(mapGrid, ts)) {
-      this.y = oldY;
       if (dy > 0) {
-        // 落地：貼齊地格頂面
+        // 落地：以「移動後」位置計算落地列再貼齊地格頂面
+        // （修正舊版以移動前位置計算、導致貼齊後偏高一個地格的 bug）
         const r = Math.floor((this.y + this.h - 0.01) / ts);
         this.y = r * ts - this.h;
         this.grounded = true;
@@ -159,15 +190,76 @@ export class Enemy {
     return tileSolid(mapGrid, Math.floor(frontX / ts), Math.floor(belowY / ts));
   }
 
-  // 死亡壓扁動畫計時，播完標記移除
-  tickDeath(dt) {
+  // 死亡動畫計時。EXPLOSIVE 走 PRIMING → EXPLODING 兩階段，
+  // 動畫播完才標記移除；其餘死亡播一般壓扁動畫。
+  tickDeath(dt, world) {
     if (!this.dead) return;
+    this.tickAffix(world);
+    if (this.affix === 'EXPLOSIVE' && this.explState) {
+      // EXPLOSIVE：維持慣性滑行減速（碰撞感知）
+      this.applyKnockback(dt, world);
+      this.explT -= dt;
+      if (this.explT <= 0) {
+        if (this.explState === 'PRIMING') {
+          this.explState = 'EXPLODING';
+          this.explT = EXPLOSIVE_EXPLODING_T;
+          world.frameEvents.explosions.push({
+            x: this.centerX, y: this.centerY,
+            radius: EXPLOSIVE_RADIUS, dmg: EXPLOSIVE_DMG, source: this,
+          });
+          world.frameEvents.soundEvents.push('explosion');
+        } else {
+          // EXPLODING 動畫播完 → 移除本體
+          this.explState = null;
+          this.remove = true;
+        }
+      }
+      return;
+    }
     this.squashT -= dt;
     if (this.squashT <= 0) this.remove = true;
   }
 
-  // 閃白覆蓋層（各子類 draw 完自己後呼叫）
+  // SPLITTER：死亡瞬間推送分裂事件一次（manager 生成 2 隻子怪）
+  tickAffix(world) {
+    const fe = world && world.frameEvents;
+    if (!fe) return;
+    if (this.affix === 'SPLITTER' && !this._splitDone) {
+      this._splitDone = true;
+      // 推送「底部」座標：manager 據此讓子怪底部貼齊母怪底部（避免陷地）
+      fe.splits.push({ x: this.centerX, y: this.y + this.h });
+    }
+  }
+
+  // EXPLOSIVE 死亡變形（各子類 draw 開頭呼叫）：
+  //   PRIMING：以中心為錨點放大 1.0 → 1.25（依 explT 進度）
+  //   EXPLODING：回傳 false，本體隱藏（爆炸圓由 manager 繪製）
+  //   非 EXPLOSIVE / 未死亡：回傳 true，不變形
+  deathTransform(ctx) {
+    if (this.affix !== 'EXPLOSIVE' || !this.explState) return true;
+    if (this.explState === 'EXPLODING') return false;
+    const p = 1 - this.explT / EXPLOSIVE_PRIMING_T; // 0 → 1
+    const s = 1 + 0.25 * p;
+    ctx.translate(this.centerX, this.centerY);
+    ctx.scale(s, s);
+    ctx.translate(-this.centerX, -this.centerY);
+    return true;
+  }
+
+  // 閃白覆蓋層（各子類 draw 完自己後呼叫）；PRIMING 中改為紅白高頻閃爍
   drawFlash(ctx) {
+    if (this.explState === 'PRIMING') {
+      // EXPLOSIVE PRIMING：0.35s 內紅白高頻閃爍提示
+      const on = Math.floor(this.explT * 20) % 2 === 0;
+      ctx.save();
+      ctx.globalAlpha = on ? 0.85 : 0.35;
+      ctx.fillStyle = on ? '#ff3b30' : '#ffffff';
+      ctx.beginPath();
+      ctx.roundRect(this.x - 2, this.y - 2, this.w + 4, this.h + 4, 6);
+      ctx.fill();
+      ctx.restore();
+      return;
+    }
     if (this.hitFlash <= 0) return;
     const a = Math.min(1, this.hitFlash / 0.15) * 0.85;
     ctx.save();
@@ -188,17 +280,17 @@ export class PatrolCrawler extends Enemy {
   constructor(x, y, tileSize) {
     super(x + (tileSize - 28) / 2, y + tileSize - 24, 28, 24);
     this.hp = 2; this.maxHp = 2;
-    this.speed = 1.2;
+    this.speed = 90;      // px/s
     this.vx = -this.speed;
     this.walkT = 0; // 腳步動畫相位
+    this.turnCooldown = 0; // 轉向冷卻（避免崖邊/牆角抖動）
   }
 
   update(dt, world) {
-    if (this.dead) { this.tickDeath(dt); return; }
+    if (this.dead) { this.tickDeath(dt, world); return; }
     const { mapGrid, tileSize: ts } = world;
-    const f = dt * 60;
-    this.tickTimers(dt);
-    this.walkT += f * 0.2;
+    this.tickTimers(dt, world);
+    this.walkT += dt * 12;
 
     // 巡邏方向（擊退期間不主動移動）
     if (this.kbVx === 0 && this.invuln <= 0.25) {
@@ -207,28 +299,33 @@ export class PatrolCrawler extends Enemy {
       this.vx = 0;
     }
 
-    this.moveX((this.vx + this.kbVx) * f, mapGrid, ts);
-    if (this.hitWall) this.facing *= -1;
+    this.moveX(this.vx * dt, mapGrid, ts);
+    if (this.turnCooldown > 0) this.turnCooldown -= dt;
+    else if (this.hitWall) { this.facing *= -1; this.turnCooldown = 0.2; }
     else if (this.grounded && !this.groundAhead(mapGrid, ts)) {
       this.facing *= -1; // 懸崖轉向
+      this.turnCooldown = 0.2;
     }
 
-    this.vy += GRAVITY * f;
+    this.vy += GRAVITY * dt;
     if (this.vy > MAX_FALL) this.vy = MAX_FALL;
-    this.moveY(this.vy * f, mapGrid, ts, false);
-    this.tickDeath(dt);
+    this.moveY(this.vy * dt, mapGrid, ts);
+    this.tickDeath(dt, world);
   }
 
   draw(ctx) {
     const { x, y, w, h } = this;
     ctx.save();
     if (this.dead) {
-      // 壓扁
-      const sq = 1 - Math.max(0, this.squashT) / 0.35;
-      ctx.globalAlpha = 1 - sq * 0.7;
-      ctx.translate(x + w / 2, y + h);
-      ctx.scale(1 + sq * 0.6, Math.max(0.15, 1 - sq));
-      ctx.translate(-(x + w / 2), -(y + h));
+      if (!this.deathTransform(ctx)) { ctx.restore(); return; }
+      // 壓扁（EXPLOSIVE PRIMING 由 deathTransform 放大取代）
+      if (this.explState !== 'PRIMING') {
+        const sq = 1 - Math.max(0, this.squashT) / 0.35;
+        ctx.globalAlpha = 1 - sq * 0.7;
+        ctx.translate(x + w / 2, y + h);
+        ctx.scale(1 + sq * 0.6, Math.max(0.15, 1 - sq));
+        ctx.translate(-(x + w / 2), -(y + h));
+      }
     }
     // 瑪利歐風栗子蟲：棕色圓頂身體 + 兩隻大腳 + 怒眼
     const step = Math.sin(this.walkT) * 2;
@@ -290,10 +387,9 @@ export class WingedFlyer extends Enemy {
   }
 
   update(dt, world) {
-    if (this.dead) { this.tickDeath(dt); return; }
+    if (this.dead) { this.tickDeath(dt, world); return; }
     const { player } = world;
-    const f = dt * 60;
-    this.tickTimers(dt);
+    this.tickTimers(dt, world);
     this.t += dt * 3;
 
     if (player && !player.dead) {
@@ -305,38 +401,39 @@ export class WingedFlyer extends Enemy {
     }
 
     if (this.state === 'IDLE') {
-      // 上下漂浮 + 緩慢水平巡弋
+      // 上下漂浮 + 緩慢水平巡弋（24 px/s）
       this.y = this.homeY + Math.sin(this.t) * 12 - this.h / 2;
-      this.x += Math.cos(this.t * 0.6) * 0.4 * f;
+      this.x += Math.cos(this.t * 0.6) * 24 * dt;
       this.facing = Math.cos(this.t * 0.6) > 0 ? 1 : -1;
     } else {
-      // CHASE：朝玩家俯衝加速
+      // CHASE：朝玩家俯衝加速（加速度 700 px/s²、上限 140 px/s）
       const dx = player.centerX - this.centerX;
       const dy = player.centerY - this.centerY;
       const dist = Math.max(1, Math.hypot(dx, dy));
-      this.vx += (dx / dist) * 0.35 * f;
-      this.vy += (dy / dist) * 0.35 * f;
+      this.vx += (dx / dist) * 700 * dt;
+      this.vy += (dy / dist) * 700 * dt;
       const sp = Math.hypot(this.vx, this.vy);
-      const maxSp = 4.2;
+      const maxSp = 140;
       if (sp > maxSp) { this.vx = this.vx / sp * maxSp; this.vy = this.vy / sp * maxSp; }
-      this.x += this.vx * f;
-      this.y += this.vy * f;
+      this.x += this.vx * dt;
+      this.y += this.vy * dt;
       this.facing = this.vx >= 0 ? 1 : -1;
-      if (Math.abs(this.vx) > 0.3) this.vx *= Math.pow(0.98, f);
-      if (Math.abs(this.vy) > 0.3) this.vy *= Math.pow(0.98, f);
     }
-    this.tickDeath(dt);
+    this.tickDeath(dt, world);
   }
 
   draw(ctx) {
     const { x, y, w, h } = this;
     ctx.save();
     if (this.dead) {
-      const sq = 1 - Math.max(0, this.squashT) / 0.35;
-      ctx.globalAlpha = 1 - sq * 0.7;
-      ctx.translate(x + w / 2, y + h / 2);
-      ctx.scale(1 + sq * 0.5, Math.max(0.15, 1 - sq));
-      ctx.translate(-(x + w / 2), -(y + h / 2));
+      if (!this.deathTransform(ctx)) { ctx.restore(); return; }
+      if (this.explState !== 'PRIMING') {
+        const sq = 1 - Math.max(0, this.squashT) / 0.35;
+        ctx.globalAlpha = 1 - sq * 0.7;
+        ctx.translate(x + w / 2, y + h / 2);
+        ctx.scale(1 + sq * 0.5, Math.max(0.15, 1 - sq));
+        ctx.translate(-(x + w / 2), -(y + h / 2));
+      }
     }
     const flap = Math.sin(this.t * 6) * 0.7;
     // 翅膀（身後兩片，扇動）
@@ -395,13 +492,14 @@ export class ShieldGuard extends Enemy {
   constructor(x, y, tileSize) {
     super(x + (tileSize - 38) / 2, y + tileSize - 42, 38, 42);
     this.hp = 3; this.maxHp = 3;
-    this.speed = 0.9;
-    this.chargeSpeed = 7;
+    this.speed = 90;        // px/s
+    this.chargeSpeed = 360; // px/s
     this.state = 'PATROL';
     this.stateT = 0;
     this.lockedDir = -1; // 蓄力結束鎖定的衝刺方向
     this.vx = -this.speed;
     this.walkT = 0;
+    this.turnCooldown = 0; // 巡邏轉向冷卻（避免崖邊/牆角抖動）
   }
 
   setState(s) {
@@ -412,19 +510,22 @@ export class ShieldGuard extends Enemy {
   }
 
   update(dt, world) {
-    if (this.dead) { this.tickDeath(dt); return; }
+    if (this.dead) { this.tickDeath(dt, world); return; }
     const { mapGrid, tileSize: ts, player } = world;
-    const f = dt * 60;
-    this.tickTimers(dt);
+    this.tickTimers(dt, world);
     this.stateT -= dt;
-    this.walkT += f * 0.15;
+    this.walkT += dt * 9;
 
     switch (this.state) {
       case 'PATROL': {
         this.vx = this.facing * this.speed;
-        this.moveX((this.vx + this.kbVx) * f, mapGrid, ts);
-        if (this.hitWall) this.facing *= -1;
-        else if (this.grounded && !this.groundAhead(mapGrid, ts)) this.facing *= -1;
+        this.moveX(this.vx * dt, mapGrid, ts);
+        if (this.turnCooldown > 0) this.turnCooldown -= dt;
+        else if (this.hitWall) { this.facing *= -1; this.turnCooldown = 0.2; }
+        else if (this.grounded && !this.groundAhead(mapGrid, ts)) {
+          this.facing *= -1;
+          this.turnCooldown = 0.2;
+        }
         // 偵測玩家：水平 240px 內、高度差 60px 內 → 進入 TELEGRAPH
         if (player && !player.dead && this.kbVx === 0) {
           const dx = Math.abs(player.centerX - this.centerX);
@@ -438,10 +539,9 @@ export class ShieldGuard extends Enemy {
         break;
       }
       case 'TELEGRAPH': {
-        // 原地蓄力閃白光（hitFlash 持續刷新）
+        // 原地蓄力閃白光（hitFlash 持續刷新）；擊退滑行由 applyKnockback 處理
         this.vx = 0;
         this.hitFlash = Math.max(this.hitFlash, 0.05);
-        this.moveX(this.kbVx * f, mapGrid, ts);
         if (this.stateT <= 0) {
           this.setState('CHARGE');
           world.frameEvents.soundEvents.push('guard-charge');
@@ -451,7 +551,7 @@ export class ShieldGuard extends Enemy {
       case 'CHARGE': {
         this.vx = this.lockedDir * this.chargeSpeed;
         this.facing = this.lockedDir;
-        this.moveX((this.vx + this.kbVx) * f, mapGrid, ts);
+        this.moveX(this.vx * dt, mapGrid, ts);
         if (this.hitWall) {
           // 撞牆：提前進入更久的硬直
           this.setState('COOLDOWN');
@@ -464,27 +564,29 @@ export class ShieldGuard extends Enemy {
       }
       case 'COOLDOWN': {
         this.vx = 0;
-        this.moveX(this.kbVx * f, mapGrid, ts);
         if (this.stateT <= 0) this.setState('PATROL');
         break;
       }
     }
 
-    this.vy += GRAVITY * f;
+    this.vy += GRAVITY * dt;
     if (this.vy > MAX_FALL) this.vy = MAX_FALL;
-    this.moveY(this.vy * f, mapGrid, ts, false);
-    this.tickDeath(dt);
+    this.moveY(this.vy * dt, mapGrid, ts);
+    this.tickDeath(dt, world);
   }
 
   draw(ctx) {
     const { x, y, w, h } = this;
     ctx.save();
     if (this.dead) {
-      const sq = 1 - Math.max(0, this.squashT) / 0.35;
-      ctx.globalAlpha = 1 - sq * 0.7;
-      ctx.translate(x + w / 2, y + h);
-      ctx.scale(1 + sq * 0.5, Math.max(0.15, 1 - sq));
-      ctx.translate(-(x + w / 2), -(y + h));
+      if (!this.deathTransform(ctx)) { ctx.restore(); return; }
+      if (this.explState !== 'PRIMING') {
+        const sq = 1 - Math.max(0, this.squashT) / 0.35;
+        ctx.globalAlpha = 1 - sq * 0.7;
+        ctx.translate(x + w / 2, y + h);
+        ctx.scale(1 + sq * 0.5, Math.max(0.15, 1 - sq));
+        ctx.translate(-(x + w / 2), -(y + h));
+      }
     }
     // 重甲騎士：深灰身 + 頭盔 + 面前盾牌 + 紅色羽飾
     const step = this.state === 'PATROL' ? Math.sin(this.walkT * 2) * 1.5 : 0;

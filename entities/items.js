@@ -6,6 +6,8 @@
 //     觸發後噴出金幣（PhysicsCoin）與能量球（EnergyOrb），方塊轉為用過狀態。
 //   PhysicsCoin：受重力彈跳、靠近玩家會被磁力吸引的gold coins。
 //   EnergyOrb：能量球，飄浮後追向玩家，拾取回 1 點 HP（上限 maxHp）。
+//   WonderSeed（地圖代號 12）：奇蹟種子。玩家碰觸後由 manager 啟動
+//     15 秒奇蹟時間（地面怪同步跳 + 畫面頂端金幣雨）。
 //
 // 速度單位：px/frame @60fps（套用時乘 f = dt * 60）。
 // =============================================================
@@ -284,9 +286,8 @@ export class EnergyOrb {
     this.y += this.vy * f;
 
     if (player && !player.dead && overlap(this.bounds, player)) {
-      // 拾取：回 1 HP（上限 maxHp）
-      if (player.hp < player.maxHp) player.hp += 1;
-      world.frameEvents.healed = (world.frameEvents.healed || 0) + 1;
+      // 拾取：邊界——只讀玩家 HP，回血由遊戲端於 maxHp 上限內套用
+      if (player.hp < player.maxHp) world.frameEvents.healed += 1;
       world.frameEvents.soundEvents.push('orb');
       this.remove = true;
     }
@@ -312,6 +313,71 @@ export class EnergyOrb {
     ctx.beginPath();
     ctx.arc(cx, cy, 4.5, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
+  }
+}
+
+// =============================================================
+// WonderSeed — 奇蹟種子（代號 12）
+// 玩家碰觸即消耗，透過 world.setWonder 通知 manager：
+//   wonderTimer = 15.0 秒，其間
+//   (a) 所有地面巡邏怪每 1.2s 同步跳起（vy = -6）
+//   (b) manager 每 0.8s 於畫面頂端隨機 X 生成受重力的 PhysicsCoin（金幣雨）
+// =============================================================
+export class WonderSeed {
+  constructor(x, y, tileSize) {
+    this.type = 'item';
+    this.x = x; this.y = y;
+    this.w = tileSize; this.h = tileSize;
+    this.t = 0;             // 光暈相位
+    this.remove = false;
+  }
+
+  get bounds() { return { x: this.x, y: this.y, w: this.w, h: this.h }; }
+
+  update(dt, world) {
+    this.t += dt;
+    const { player } = world;
+    if (player && !player.dead && overlap(this.bounds, player)) {
+      if (world.setWonder) world.setWonder(15.0);
+      world.frameEvents.soundEvents.push('wonder-seed');
+      this.remove = true;
+    }
+  }
+
+  draw(ctx) {
+    const cx = this.x + this.w / 2;
+    const cy = this.y + this.h / 2;
+    const pulse = 0.6 + 0.4 * Math.sin(this.t * 4);
+    ctx.save();
+    // 外圈金綠光暈
+    const grad = ctx.createRadialGradient(cx, cy, 2, cx, cy, 15);
+    grad.addColorStop(0, `rgba(190,255,140,${0.85 * pulse})`);
+    grad.addColorStop(1, 'rgba(190,255,140,0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 15, 0, Math.PI * 2);
+    ctx.fill();
+    // 種子上半身（水滴形）
+    ctx.fillStyle = '#7ed957';
+    ctx.beginPath();
+    ctx.ellipse(cx, cy + 1, 6, 8.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#3f8f2f';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    // 高光
+    ctx.fillStyle = '#d6ffb0';
+    ctx.beginPath();
+    ctx.ellipse(cx - 2, cy - 2.5, 1.8, 3, -0.4, 0, Math.PI * 2);
+    ctx.fill();
+    // 頂部小芽
+    ctx.strokeStyle = '#3f8f2f';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - 7);
+    ctx.quadraticCurveTo(cx + 3, cy - 11, cx + 6, cy - 10);
+    ctx.stroke();
     ctx.restore();
   }
 }
