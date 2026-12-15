@@ -2,7 +2,7 @@
 <html lang="zh-Hant">
 <head>
   <meta charset="UTF-8">
-  <title>馬力歐遊戲</title>
+  <title> SUPER PIXEL BROS </title>
   <style>
     body {
       margin: 0;
@@ -15,24 +15,41 @@
       font-family: sans-serif;
       color: #eee;
     }
+    #stage {
+      position: relative;      /* HUD absolute 定位基準 */
+      width: 800px;
+      height: 480px;
+    }
     canvas {
-      background: #5c94fc; /* 馬力歐天空藍 */
+      display: block;
+      background: #5c94fc;     /* 馬力歐天空藍 */
       image-rendering: pixelated;
       border: 2px solid #444;
+    }
+    #hud-layer {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
     }
     p { margin: 8px 0 0; font-size: 14px; }
   </style>
 </head>
 <body>
-  <canvas id="game" width="800" height="480"></canvas>
-  <p>操作：← → 或 A/D 移動　|　空白鍵 / ↑ / W 跳躍（長按大跳、短按小跳）　|　F3 除錯資訊</p>
+  <div id="stage">
+    <canvas id="game" width="800" height="480"></canvas>
+    <div id="hud-layer"></div>
+  </div>
+  <p>操作：← → 或 A/D 移動　|　空白鍵 / ↑ / W 跳躍（長按大跳）　|　J / X 攻擊（＋方向＝上／下揮）　|　ESC 暫停　|　F3 除錯</p>
 
-  <!-- 載入順序：共用契約 → 四模組（被依賴者先載入）→ 銜接層 -->
+  <!-- 載入順序：核心契約 → 共用常數 → 關卡載入 → 主角 → UI/音效 → ES module 銜接層 -->
+  <script src="core/events.js"></script>
+  <script src="core/state.js"></script>
   <script src="shared.js"></script>
-  <script src="levels/levels.js"></script>
+  <script src="memberC_levels/loader.js"></script>
   <script src="player/player.js"></script>
-  <script src="entities/entities.js"></script>
-  <script src="ui_assets/ui.js"></script>
-  <script src="main.js"></script>
+  <script src="ui_assets/hud.js"></script>
+  <script src="ui_assets/menus.js"></script>
+  <script src="ui_assets/audio.js"></script>
+  <script type="module" src="main.js"></script>
 </body>
 </html>

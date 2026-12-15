@@ -13,7 +13,7 @@
 //   1 = 固體地形（由關卡方處理，本管理器只讀取）
 //   2 = QuestionTotem      3 = PatrolCrawler     4 = SpikeHazard
 //   5 = CrumblingBridge    6 = BounceMushroom    7 = CrackedWall
-//   8 = WingedFlyer        9 = ShieldGuard
+//   8 = WingedFlyer       13 = ShieldGuard（整合分支改掛 13；9 保留給關卡方旗幟）
 //   10 = RunawayPlatform   11 = DelaySpike       12 = WonderSeed
 //
 // frameEvents 標準輸出：
@@ -112,7 +112,7 @@ export class EntityManager {
           case 6: this.traps.push(new BounceMushroom(x, y, tileSize)); break;
           case 7: this.traps.push(new CrackedWall(x, y, tileSize)); break;
           case 8: this.enemies.push(new WingedFlyer(x, y, tileSize)); break;
-          case 9: this.enemies.push(new ShieldGuard(x, y, tileSize)); break;
+          case 13: this.enemies.push(new ShieldGuard(x, y, tileSize)); break;
           case 10: this.traps.push(new RunawayPlatform(x, y, tileSize)); break;
           case 11: this.traps.push(new DelaySpike(x, y, tileSize)); break;
           case 12: this.items.push(new WonderSeed(x, y, tileSize)); break;

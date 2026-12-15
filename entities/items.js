@@ -141,6 +141,8 @@ export class PhysicsCoin {
   }
 
   get bounds() { return { x: this.x, y: this.y, w: this.w, h: this.h }; }
+  get centerX() { return this.x + this.w / 2; }
+  get centerY() { return this.y + this.h / 2; }
 
   update(dt, world) {
     if (this.collected) { this.remove = true; return; }
@@ -284,6 +286,8 @@ export class EnergyOrb {
   }
 
   get bounds() { return { x: this.x, y: this.y, w: this.w, h: this.h }; }
+  get centerX() { return this.x + this.w / 2; }
+  get centerY() { return this.y + this.h / 2; }
 
   update(dt, world) {
     const { player } = world;

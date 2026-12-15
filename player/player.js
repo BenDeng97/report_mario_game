@@ -7,7 +7,12 @@
 //    4. 與靜態地形（代號 1）的 AABB tile 碰撞
 //    5. 標準介面：update(dt)／draw(ctx)／getBounds()
 //    6. 主角狀態統一為 { x, y, width, height, vx, vy }（設為自身屬性）
+//    7. 攻擊（B 契約）：J／X 揮砍；按住 ↓ 揮砍＝下踢（Pogo 彈跳）、
+//       按住 ↑ 揮砍＝上揮。attackBox 由 EntityManager 讀取判定命中。
+//    8. B 契約欄位：hp／maxHp／invuln／dead／attackBox／attackDir
+//       （invuln 為 invincible 的別名、w／h 為 width／height 的別名）
 //  依賴注入：level（地形碰撞）、input（鍵盤狀態）由 main.js 於建構時帶入。
+//    input 契約：{ left, right, up, down, jumpHeld, jumpPressed, attackPressed }
 // ============================================================
 
 // ---- 物理常數（A 的手感調整集中處，只有主角會用到）----
@@ -38,6 +43,12 @@ const PLAYER_CFG = {
   HURT_INVINCIBLE: 2.0,     // 受傷後無敵時間 (秒)，期間閃爍
   HURT_KNOCKBACK_X: 180,    // 受傷擊退水平速度
   HURT_KNOCKBACK_Y: 300,    // 受傷擊退向上速度
+
+  // 攻擊（B 契約： EntityManager 讀 attackBox 判定命中）
+  ATTACK_DURATION: 0.18,    // 揮砍生效秒數
+  ATTACK_COOLDOWN: 0.4,     // 揮砍冷卻 (秒)
+  ATTACK_REACH: 30,         // 攻擊盒長度 (px)
+  ATTACK_SIZE: 30,          // 攻擊盒寬度 (px)
 };
 
 const PLAYER_STATE = {
@@ -77,7 +88,28 @@ class Player {
     this.coyote = 0;        // 土狼時間剩餘
     this.jumpBuffer = 0;    // 跳躍輸入緩衝剩餘
     this.jumping = false;   // 本次跳躍是否還處於「可變高度」階段
+
+    // ---- B 契約欄位（EntityManager combat 直接讀取；不進碰撞物理）----
+    this.hp = 3;            // 目前血量（歸零 → 遊戲端標記 dead、扣命重生）
+    this.maxHp = 3;         // 血量上限（HUD 心形上限對齊 3）
+    this.dead = false;      // 死亡旗標（遊戲端於 hp<=0 時設定）
+    this.attackT = 0;       // 揮砍生效秒數
+    this.attackCd = 0;      // 揮砍冷卻
+    this.attackDir = null;  // 'RIGHT' | 'LEFT' | 'UP' | 'DOWN'
+    this.attackBox = null;  // { x, y, w, h, dir }（世界座標；EntityManager 讀取）
   }
+
+  /** B 契約別名：invuln 即 invincible（EntityManager Combat 讀 player.invuln） */
+  get invuln() { return this.invincible; }
+  set invuln(v) { this.invincible = v; }
+
+  /** B 契約別名：w／h（_normalizePlayer 優先讀 w／h，這裡直接對應） */
+  get w() { return this.width; }
+  get h() { return this.height; }
+
+  /** B 契約別名：中心點（EnergyOrb 追蹤、ShieldGuard 衝刺、Enemy AI 都用 centerX／centerY） */
+  get centerX() { return this.x + this.width / 2; }
+  get centerY() { return this.y + this.height / 2; }
 
   /** 標準矩形接口：回傳 { x, y, width, height } */
   getBounds() {
@@ -90,6 +122,7 @@ class Player {
    * 無敵中則完全無效。
    */
   hurt(dir = 0) {
+    if (this.dead) return false;
     if (this.invincible > 0) return false; // 無敵幀中，無效
 
     this.invincible = PLAYER_CFG.HURT_INVINCIBLE;
@@ -106,10 +139,12 @@ class Player {
 
   /** 標準更新接口。dt = deltaTime（秒），主迴圈已 clamp。 */
   update(dt) {
+    if (this.dead) { this.attackBox = null; return; } // 死亡後凍結物理（遊戲端處理重生）
     this.animTime += dt;
     this._updateTimers(dt);
     this._updateHorizontal(dt);
     this._updateJumpAndGravity(dt);
+    this._updateAttack(dt);
     this._moveAndCollide(dt);
     this._updateState();
   }
@@ -166,6 +201,7 @@ class Player {
       this.coyote = 0;
       this.jumpBuffer = 0;
       this.jumping = true;
+      if (window.Events) window.Events.emit('JUMP', {}); // D 契約：音效
     }
 
     // 可變跳躍高度：
@@ -186,6 +222,45 @@ class Player {
 
     // 終端速度上限
     this.vy = Math.min(this.vy, PLAYER_CFG.TERMINAL_VY);
+  }
+
+  // ------------------------------------------------------------
+  // 攻擊（B 契約）：J／X 揮砍。
+  //   按住 ↓ 按攻擊鍵 → DOWN（空中下踢，EntityManager 給 Pogo 反彈 vy）
+  //   按住 ↑ 按攻擊鍵 → UP（上揮）
+  //   其餘 → 依 facing 的 RIGHT／LEFT 橫向揮砍
+  // attackBox 為世界座標， EntityManager 每幀讀取判定命中。
+  // ------------------------------------------------------------
+  _updateAttack(dt) {
+    if (this.attackT > 0) this.attackT -= dt;
+    if (this.attackCd > 0) this.attackCd -= dt;
+
+    const input = this.input;
+    if (input && input.attackPressed && this.attackCd <= 0) {
+      let dir = this.facing === 1 ? 'RIGHT' : 'LEFT';
+      if (input.down) dir = 'DOWN';
+      else if (input.up) dir = 'UP';
+      this.attackT = PLAYER_CFG.ATTACK_DURATION;
+      this.attackCd = PLAYER_CFG.ATTACK_COOLDOWN;
+      this.attackDir = dir;
+    }
+
+    // 每幀重建攻擊盒（attackT 歸零即失效）
+    if (this.attackT <= 0) { this.attackBox = null; return; }
+    const reach = PLAYER_CFG.ATTACK_REACH, size = PLAYER_CFG.ATTACK_SIZE;
+    if (this.attackDir === 'DOWN' || this.attackDir === 'UP') {
+      this.attackBox = {
+        x: this.x + this.width / 2 - size / 2,
+        y: this.attackDir === 'DOWN' ? this.y + this.height : this.y - reach,
+        w: size, h: reach, dir: this.attackDir,
+      };
+    } else {
+      this.attackBox = {
+        x: this.attackDir === 'RIGHT' ? this.x + this.width : this.x - reach,
+        y: this.y + this.height / 2 - size / 2,
+        w: reach, h: size, dir: this.attackDir,
+      };
+    }
   }
 
   // ------------------------------------------------------------
@@ -302,6 +377,15 @@ class Player {
     ctx.fillStyle = '#ffffff';
     const eyeX = this.facing === 1 ? sx + this.width - 9 : sx + 4;
     ctx.fillRect(eyeX, sy + 8, 5, 5);
+
+    // 揮砍特效：攻擊盒以半透明白色弧面顯示，隨 attackT 淡出
+    if (this.attackBox && this.attackT > 0) {
+      const b = this.attackBox;
+      ctx.globalAlpha = alpha * Math.min(1, this.attackT / PLAYER_CFG.ATTACK_DURATION) * 0.9;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(b.x - camera.x, b.y, b.w, b.h);
+      ctx.globalAlpha = alpha;
+    }
 
     // JUMP 狀態：腳邊兩條白色氣流線，方便看出跳躍中
     if (this.state === PLAYER_STATE.JUMP && this.vy < 0) {

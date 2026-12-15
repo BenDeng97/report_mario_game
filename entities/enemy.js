@@ -7,7 +7,7 @@
 // 地圖代號（與 entityManager.spawnFromMap 對應）：
 //   3 = PatrolCrawler（巡邏栗子蟲）
 //   8 = WingedFlyer（巡弋飛行怪）
-//   9 = ShieldGuard（重甲衝鋒怪）
+//   13 = ShieldGuard（重甲衝鋒怪；整合分支改掛 13，9 保留給關卡方旗幟）
 //   （固體地形代號 = 1；其他代號視為非固體）
 //
 // 詞綴系統（affix 屬性，由關卡端/沙盒設定）：
@@ -616,7 +616,7 @@ export class WingedFlyer extends Enemy {
 }
 
 // =============================================================
-// ShieldGuard — 重甲衝鋒怪（代號 9）
+// ShieldGuard — 重甲衝鋒怪（代號 13）
 // 狀態機：PATROL → TELEGRAPH(0.6s 閃白蓄力) → CHARGE(0.5s 高速衝刺)
 //         → COOLDOWN(1.0s 硬直) → PATROL
 // Phase 3：正面水平揮砍 → BLOCKED(0.5s 舉盾格擋、0 傷害、玩家擊退)；
@@ -1018,7 +1018,7 @@ export class ShieldGuard extends Enemy {
 export const ENEMY_MAP_CODES = {
   3: PatrolCrawler,
   8: WingedFlyer,
-  9: ShieldGuard,
+  13: ShieldGuard,
 };
 
 export { overlap };
