@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mario UI Sandbox — 模組測試頁</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { height: 100%; background: #0a0a14; overflow: hidden; }
+    body {
+      display: flex; align-items: center; justify-content: center;
+      font-family: "Courier New", Consolas, monospace;
+    }
+    /* 遊戲容器：HUD 與 menus 都以它為定位基準 */
+    #game {
+      position: relative;
+      width: min(960px, 96vw);
+      aspect-ratio: 16 / 9;
+      background: url("ui_assets/sprites/title-bg.svg") center/cover no-repeat;
+      border: 4px solid #333;
+      border-radius: 8px;
+      overflow: hidden;
+      box-shadow: 0 12px 40px rgba(0,0,0,.6);
+    }
+    /* 測試用控制面板（不屬於任何模組，僅供 sandbox 使用） */
+    #controls {
+      position: absolute; left: 12px; bottom: 12px; z-index: 200;
+      display: flex; gap: 8px; flex-wrap: wrap; max-width: 58%;
+    }
+    #controls button {
+      padding: 8px 14px; font-family: inherit; font-size: 13px; font-weight: bold;
+      color: #fff; background: #2a2a3a; border: 2px solid #555;
+      border-radius: 6px; cursor: pointer;
+    }
+    #controls button:hover { background: #3a3a52; border-color: #888; }
+    #controls button:active { transform: translateY(1px); }
+    /* 事件記錄（sandbox 除錯用，置于右下避免遮住 HUD） */
+    #log {
+      position: absolute; right: 12px; bottom: 12px; z-index: 200;
+      width: 250px; max-height: 40%; overflow-y: auto;
+      color: #9fe89f; font-size: 12px;
+      background: rgba(0,0,0,.55); border: 1px solid #333;
+      padding: 8px 10px; border-radius: 6px; line-height: 1.5;
+    }
+  </style>
+</head>
+<body>
+  <div id="game">
+    <div id="controls">
+      <button data-act="coin">+Coin</button>
+      <button data-act="score">+Score</button>
+      <button data-act="jump">Jump SFX</button>
+      <button data-act="hurt">Lose Life</button>
+      <button data-act="heal">Heal</button>
+      <button data-act="bgm">Toggle BGM</button>
+      <button data-act="pause">Pause</button>
+      <button data-act="clear">Level Clear</button>
+      <button data-act="over">Game Over</button>
+    </div>
+    <div id="log"></div>
+  </div>
+
+  <!-- =====================================================================
+       Mock 事件/bus（僅供 sandbox 使用；正式遊戲由 core/events.js 提供，
+       介面見 CONTRACT.md）。必須在三個模組之前載入，因為 audio.js 載入時
+       會自動訂閱事件、menus.init() 也會綁定。
+       ===================================================================== -->
+  <script>
+  (function () {
+    'use strict';
+    var listeners = {};
+    window.Events = {
+      on: function (name, fn) {
+        (listeners[name] = listeners[name] || []).push(fn);
+      },
+      off: function (name, fn) {
+        if (!listeners[name]) return;
+        listeners[name] = listeners[name].filter(function (f) { return f !== fn; });
+      },
+      emit: function (name, payload) {
+        (listeners[name] || []).slice().forEach(function (fn) {
+          try { fn(payload || {}); } catch (e) { console.error('[Events] ' + name, e); }
+        });
+      }
+    };
+    // Mock State（正式遊戲由 core/state.js 提供，欄位見 CONTRACT.md）
+    window.State = {
+      score: 0, coins: 0, lives: 3, health: 3,
+      time: 300, world: 1, stage: 1
+    };
+  })();
+  </script>
+
+  <!-- 三個模組：順序不重要，但需在 sandbox 邏輯之前載入 -->
+  <script src="ui_assets/hud.js"></script>
+  <script src="ui_assets/audio.js"></script>
+  <script src="ui_assets/menus.js"></script>
+
+  <script>
+  (function () {
+    'use strict';
+    var game = document.getElementById('game');
+    var logEl = document.getElementById('log');
+
+    function log(msg) {
+      var d = document.createElement('div');
+      d.textContent = '› ' + msg;
+      logEl.appendChild(d);
+      logEl.scrollTop = logEl.scrollHeight;
+      while (logEl.childNodes.length > 40) logEl.removeChild(logEl.firstChild);
+    }
+
+    // ---- 初始化三個模組 ----
+    // HUD 不自動訂閱事件（保持命令式），由 sandbox 訂閱後呼叫 refresh()。
+    // AudioManager 與 Menus 載入／init 時已自動訂閱（見 CONTRACT.md）。
+    HUD.init(game, { lives: 3, health: 3, time: 300, world: 1, stage: 1 });
+    Menus.init(game);   // autoEvents 預設 true → 自動綁定 GAME_OVER / LEVEL_COMPLETE / PAUSE
+
+    // 事件驅動選單所需的 callbacks（Menus 自動訂閱時使用）
+    Menus.setEventHandlers({
+      onResume:  function () { Events.emit('PAUSE', { paused: false }); },
+      onRestart: startGame,
+      onSettings: showSettings,
+      onQuit:    showStart,
+      onRetry:   startGame,
+      onNext:    nextLevel,
+      onMenu:    showStart
+    });
+
+    // ---- 遊戲流程狀態 ----
+    var playing = false;   // 計時器是否執行
+    var started = false;   // 是否處於遊戲session（開始後、結束前）
+
+    // ---- 事件訂閱：遊戲流程邏輯（模組自身負責畫面與音效呈現）----
+    Events.on('COIN', function () {
+      State.coins++; State.score += 200;
+      HUD.refresh();
+      log('COIN → +1 coin, +200 score');
+    });
+
+    Events.on('PLAYER_HURT', function () {
+      if (!started) return;   // 遊戲session外忽略傷害
+      State.lives--; State.health = Math.max(0, State.health - 1);
+      HUD.refresh();
+      log('PLAYER_HURT → lives ' + State.lives + ', health ' + State.health);
+      if (State.lives <= 0) Events.emit('GAME_OVER', { score: State.score });
+    });
+
+    Events.on('GAME_OVER', function () {
+      playing = false; started = false;
+      AudioManager.stopBGM();
+      log('GAME_OVER');
+    });
+
+    Events.on('LEVEL_COMPLETE', function (p) {
+      playing = false;
+      if (p && p.world != null) State.world = p.world;
+      if (p && p.stage != null) State.stage = p.stage;
+      HUD.setWorld(State.world, State.stage);
+      log('LEVEL_COMPLETE → World ' + State.world + '-' + State.stage);
+    });
+
+    Events.on('PAUSE', function (p) {
+      playing = !(p && p.paused);
+      log(p && p.paused ? 'PAUSE (paused)' : 'PAUSE (resumed)');
+    });
+
+    // ---- 計時器迴圈（讓 HUD 倒數）----
+    var last = performance.now();
+    function loop(now) {
+      var dt = (now - last) / 1000;
+      last = now;
+      if (playing) HUD.tick(dt, onTimeUp);
+      requestAnimationFrame(loop);
+    }
+    requestAnimationFrame(loop);
+
+    function onTimeUp() {
+      log('Time up!');
+      Events.emit('GAME_OVER', { score: State.score });
+    }
+
+    // ---- 選單流程 ----
+    function showStart() {
+      playing = false; started = false;
+      HUD.hide();
+      Menus.show('start', {
+        onStart: startGame,
+        onLevels: showLevels,
+        onSettings: showSettings
+      });
+    }
+
+    function startGame() {
+      State.score = 0; State.coins = 0; State.lives = 3; State.health = 3;
+      State.time = 300;
+      HUD.init(game, { lives: 3, health: 3, time: 300, world: State.world, stage: State.stage });
+      HUD.show();
+      playing = true; started = true;
+      AudioManager.resume();
+      AudioManager.playBGM('overworld');
+      log('Game started! (World ' + State.world + '-' + State.stage + ')');
+    }
+
+    function nextLevel() {
+      State.stage++;
+      if (State.stage > 8) { State.stage = 1; State.world++; }
+      startGame();
+    }
+
+    function showLevels() {
+      Menus.show('levels', {
+        levels: [1, 2, 3, 4, 5, 6, 7, 8],
+        unlocked: 5,
+        onPick: function (lv) {
+          State.stage = lv;
+          log('Selected world ' + State.world + '-' + lv);
+          startGame();
+        },
+        onBack: showStart
+      });
+    }
+
+    function showSettings() {
+      Menus.show('settings', {
+        onBack: function () {
+          // 返回來源選單（簡化：回主選單）
+          if (Menus.isVisible()) Menus.hide();
+          showStart();
+        }
+      });
+    }
+
+    // ---- 控制面板：全部透過 emit 事件驅動（驗證事件契約）----
+    document.getElementById('controls').addEventListener('click', function (e) {
+      var act = e.target.getAttribute('data-act');
+      if (!act) return;
+      AudioManager.resume();   // 確保音訊解鎖
+      // 遊戲session外的玩法類按鈕忽略（避免在選單畫面誤觸）
+      var gameplayActs = { coin: 1, score: 1, jump: 1, hurt: 1, heal: 1, pause: 1 };
+      if (gameplayActs[act] && !started) {
+        log('Ignored "' + act + '" (not in a game session)');
+        return;
+      }
+      switch (act) {
+        case 'coin':
+          Events.emit('COIN');
+          break;
+        case 'score':
+          State.score += 1000; HUD.refresh();
+          Events.emit('BLOCK_BUMP');   // 順便聽撞擊音效
+          log('+1000 score');
+          break;
+        case 'jump':
+          Events.emit('JUMP');
+          break;
+        case 'hurt':
+          Events.emit('PLAYER_HURT');
+          break;
+        case 'heal':
+          State.health = Math.min(3, State.health + 1);
+          HUD.refresh();
+          log('Heal → health ' + State.health);
+          break;
+        case 'bgm':
+          if (AudioManager.currentBGM()) {
+            AudioManager.stopBGM();
+            log('BGM stopped');
+          } else {
+            AudioManager.playBGM('overworld');
+            log('BGM playing');
+          }
+          break;
+        case 'pause':
+          Events.emit('PAUSE', { paused: true });
+          break;
+        case 'clear':
+          Events.emit('LEVEL_COMPLETE', { world: State.world, stage: State.stage });
+          break;
+        case 'over':
+          Events.emit('GAME_OVER', { score: State.score });
+          break;
+      }
+    });
+
+    // 首次任意互動解鎖音訊
+    document.addEventListener('pointerdown', function once() {
+      AudioManager.resume();
+      document.removeEventListener('pointerdown', once);
+    });
+
+    // Esc 鍵：無選單時開／關暫停（選單內由 Menus 自己的鍵盤邏輯處理）
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape') return;
+      if (Menus.isVisible()) return;          // Menus 內部處理（返回／關閉）
+      if (playing) Events.emit('PAUSE', { paused: true });
+      else if (started) Events.emit('PAUSE', { paused: false });  // 暫停選單被 Esc 關閉 → 繼續
+    });
+
+    // ---- 啟動：顯示主選單 ----
+    showStart();
+    log('Sandbox ready. Modules: HUD, Menus, AudioManager + mock Events/State');
+  })();
+  </script>
+</body>
+</html>

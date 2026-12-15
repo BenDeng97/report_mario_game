@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 270" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4a90e0"/>
+      <stop offset="0.6" stop-color="#7ab8f0"/>
+      <stop offset="1" stop-color="#b8e0f8"/>
+    </linearGradient>
+    <linearGradient id="hill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#58c048"/>
+      <stop offset="1" stop-color="#2a8028"/>
+    </linearGradient>
+  </defs>
+
+  <!-- sky -->
+  <rect width="480" height="270" fill="url(#sky)"/>
+
+  <!-- sun -->
+  <circle cx="420" cy="48" r="26" fill="#ffe060" opacity="0.9"/>
+  <circle cx="420" cy="48" r="34" fill="#ffe060" opacity="0.25"/>
+
+  <!-- clouds -->
+  <g fill="#ffffff" opacity="0.95">
+    <g transform="translate(60,50)">
+      <ellipse cx="0" cy="0" rx="26" ry="14"/>
+      <ellipse cx="22" cy="-6" rx="20" ry="12"/>
+      <ellipse cx="44" cy="0" rx="24" ry="13"/>
+    </g>
+    <g transform="translate(250,36)" opacity="0.85">
+      <ellipse cx="0" cy="0" rx="22" ry="12"/>
+      <ellipse cx="20" cy="-5" rx="16" ry="10"/>
+      <ellipse cx="38" cy="0" rx="18" ry="11"/>
+    </g>
+    <g transform="translate(360,90)" opacity="0.8">
+      <ellipse cx="0" cy="0" rx="18" ry="10"/>
+      <ellipse cx="16" cy="-4" rx="13" ry="8"/>
+      <ellipse cx="30" cy="0" rx="15" ry="9"/>
+    </g>
+  </g>
+
+  <!-- back hills -->
+  <path d="M0 210 Q 90 130 180 210 Z" fill="url(#hill)" opacity="0.7"/>
+  <path d="M150 210 Q 260 110 370 210 Z" fill="url(#hill)" opacity="0.7"/>
+  <path d="M330 210 Q 420 140 480 210 L 480 210 Z" fill="url(#hill)" opacity="0.7"/>
+
+  <!-- front hills -->
+  <path d="M-40 220 Q 70 140 180 220 Z" fill="#3aa832"/>
+  <path d="M170 220 Q 290 120 410 220 Z" fill="#3aa832"/>
+  <path d="M380 220 Q 450 160 520 220 Z" fill="#3aa832"/>
+
+  <!-- ground -->
+  <rect x="0" y="216" width="480" height="54" fill="#c87838"/>
+  <rect x="0" y="216" width="480" height="8" fill="#58c048"/>
+  <g fill="#a05820">
+    <rect x="0" y="238" width="480" height="3"/>
+    <rect x="0" y="256" width="480" height="3"/>
+  </g>
+</svg>
