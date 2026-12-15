@@ -150,6 +150,15 @@
         tone({ freq: noteFreq(notes[i]), dur: 0.1, type: 'square', vol: 0.3, when: t + i * 0.09 });
     },
     fireball: function (t) { tone({ freq: 900, sweepTo: 200, dur: 0.12, type: 'sawtooth', vol: 0.25 }); },
+    slash: function (t) { // 空手揮砍：刷風噪聲＋下滑音
+      noise({ dur: 0.14, vol: 0.45, filterFreq: 2600 });
+      tone({ freq: 700, sweepTo: 180, dur: 0.12, type: 'sawtooth', vol: 0.16 });
+    },
+    bossdown: function (t) { // Boss 擊倒：簡短凱旋音
+      var notes = ['G4', 'C5', 'E5', 'G5', 'C6'];
+      for (var i = 0; i < notes.length; i++)
+        tone({ freq: noteFreq(notes[i]), dur: 0.14, type: 'square', vol: 0.35, when: t + i * 0.1 });
+    },
     hurt: function (t) { tone({ freq: 400, sweepTo: 100, dur: 0.25, type: 'sawtooth', vol: 0.3 }); },
     levelclear: function (t) {
       var notes = ['C5','E5','G5','C6','E6','G6','C7'];

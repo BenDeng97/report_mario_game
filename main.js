@@ -31,6 +31,8 @@ let grid = null;        // spawnFromMap 用的關卡副本（level_03 會改 bos
 let hitStop = 0;        // 打擊凍結計數（>0 時跳過更新）
 let deadT = 0;          // 死亡倒數（秒）
 let gunCd = 0;          // 開槍冷卻（秒）
+let prevAttackBox = false; // 上一幀是否有攻擊方塊（揮砍音效觸邊緣用）
+let cloudDrift = 0;     // 雲朵漂移累計秒數
 let debug = false;      // F3 除錯資訊
 let audioReady = false; // 使用者互動後才能發聲
 
@@ -50,6 +52,7 @@ function clearInput() {
 // ---- B 的音效事件名 → D 的 SFX 名對映（未知名稱 playSFX 會自動跳過）----
 const SFX_MAP = {
   'enemy-defeat': 'stomp', 'enemy-hit': 'bump', 'explosion': 'fireball',
+  'boss-defeat': 'bossdown',
   'guard-block': 'bump', 'guard-stagger': 'bump',
   'guard-charge': 'bump', 'guard-crash': 'bump',
   'wonder-seed': 'powerup', 'orb': 'coin', 'block-open': 'bump',
@@ -299,6 +302,7 @@ function respawn() {
   player.dead = false;
   player.invuln = 1; // 重生無敵幀
   player.hasGun = false; // 死亡失去手槍
+  player.ammo = 0;       // 子彈歸零
   gunCd = 0;
   deadT = 0;
   State.health = player.hp;
@@ -337,31 +341,43 @@ function update(dt) {
   if (fe.damage > 0) { player.hp -= fe.damage; player.invuln = 1.2; }
   if (fe.bounceVy != null) { player.vy = fe.bounceVy; player.grounded = false; }
   if (fe.healed > 0) player.hp = Math.min(player.maxHp, player.hp + fe.healed);
-  if (fe.pickupGun) player.hasGun = true; // 撿到槍：K 鍵開火（死亡／換關重置）
+  if (fe.pickupGun) { player.hasGun = true; player.ammo += 6; } // 撿到槍：子彈 +6（可疊加）
   if (fe.coinsGained) {
     State.coins += fe.coinsGained;
     State.score += fe.coinsGained * 100;   // 金幣 +100／枚
   }
-  // 打倒怪物 +100／隻（enemy-defeat 事件計數）
-  let defeats = 0;
-  for (const s of fe.soundEvents) if (s === 'enemy-defeat') defeats++;
+  // 打倒怪物 +100／隻（enemy-defeat）、Boss +1000（boss-defeat）
+  let defeats = 0, bossDefeats = 0;
+  for (const s of fe.soundEvents) {
+    if (s === 'enemy-defeat') defeats++;
+    else if (s === 'boss-defeat') bossDefeats++;
+  }
   if (defeats > 0) State.score += defeats * 100;
+  if (bossDefeats > 0) State.score += bossDefeats * 1000;
   for (const s of fe.soundEvents) AudioManager.playSFX(SFX_MAP[s] || s);
   if (fe.hitStopFrames) hitStop = Math.max(hitStop, fe.hitStopFrames);
   if (fe.knockback) { player.vx = fe.knockback.vx; player.vy = fe.knockback.vy; } // 最後套，可覆蓋 vy
 
-  // HUD 血量同步（HUD 讀 window.State.health）
+  // HUD 血量／子彈同步（HUD 讀 window.State）
   State.health = Math.max(0, Math.min(player.maxHp, player.hp));
+  State.ammo = player.ammo;
+
+  // ---- 空手揮砍音效：攻擊方塊從無→有的那一幀播放 ----
+  const hasAtk = !!player.attackBox;
+  if (hasAtk && !prevAttackBox) AudioManager.playSFX('slash');
+  prevAttackBox = hasAtk;
 
   // ---- 開槍（K 鍵；需持有手槍；0.25s 冷卻）----
   gunCd = Math.max(0, gunCd - dt);
   if (input.shootPressed && player.hasGun && !player.dead && gunCd <= 0) {
     gunCd = 0.25;
+    player.ammo -= 1; // 每發 -1
     const dir = player.facing;
     const bx = player.x + player.width / 2 + dir * (player.width / 2 + 6);
     const by = player.y + 16;
     manager.spawnBullet(bx, by, dir);
     AudioManager.playSFX('fireball');
+    if (player.ammo <= 0) { player.ammo = 0; player.hasGun = false; } // 打光 → 槍消失
   }
 
   // 掉落深淵 → 視為 hp 歸零，走同一死亡流程
@@ -415,7 +431,30 @@ function update(dt) {
 // ============================================================
 // 繪製（順序：背景→level→manager(包攝影機)→player→drawUI(螢幕層)→除錯）
 // ============================================================
-function drawBackground() {
+// ---- 雲朵（城堡關不加）----
+const CLOUD_SEEDS = [
+  { x: 60, y: 58, s: 1.0 }, { x: 250, y: 38, s: 0.7 }, { x: 430, y: 72, s: 1.15 },
+  { x: 620, y: 46, s: 0.85 }, { x: 780, y: 84, s: 0.6 }, { x: 960, y: 52, s: 1.05 },
+];
+
+function drawClouds(dt) {
+  cloudDrift += dt;
+  const span = 1150;
+  ctx.fillStyle = 'rgba(255,255,255,0.9)';
+  for (const c of CLOUD_SEEDS) {
+    // 視差：攝影機慢 Follow ＋ 恆定緩慢左移，超出範圍循環
+    const cx = ((c.x - camera.x * 0.25 - cloudDrift * 6) % span + span) % span - 120;
+    const cy = c.y, s = c.s;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 13 * s, 0, Math.PI * 2);
+    ctx.arc(cx + 15 * s, cy - 8 * s, 16 * s, 0, Math.PI * 2);
+    ctx.arc(cx + 32 * s, cy - 1 * s, 13 * s, 0, Math.PI * 2);
+    ctx.arc(cx + 17 * s, cy + 4 * s, 12 * s, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function drawBackground(dt) {
   const theme = level && level.meta && level.meta.theme;
   const g = ctx.createLinearGradient(0, 0, 0, CANVAS_H);
   if (theme === 'castle') {
@@ -427,10 +466,11 @@ function drawBackground() {
   }
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+  if (theme !== 'castle') drawClouds(dt); // 第三關（城堡）不加雲
 }
 
 function render() {
-  drawBackground();
+  drawBackground(lastDt);
 
   if (level) level.draw(ctx); // LevelMap 內部已自扣 camera.x
 

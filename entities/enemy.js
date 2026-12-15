@@ -118,7 +118,8 @@ export class Enemy {
     const dir = this.centerX < fromX ? -1 : 1; // 從攻擊者方向往外飛
     this.kbVx = dir * (method === 'stomp' ? 120 : 270); // px/s
     if (method !== 'stomp') this.kbVy = -150;
-    frameEvents.soundEvents.push(this.hp <= 0 ? 'enemy-defeat' : 'enemy-hit');
+    // Boss（ShieldGuard）死亡輸出 boss-defeat → 遊戲端計 1000 分
+    frameEvents.soundEvents.push(this.hp <= 0 ? (this.isBoss ? 'boss-defeat' : 'enemy-defeat') : 'enemy-hit');
     if (this.hp <= 0) {
       this.dead = true;
       this.squashT = 0.35;
@@ -631,6 +632,7 @@ const SG_STAGGERED = 1.2;    // 暈眩硬直秒數
 export class ShieldGuard extends Enemy {
   constructor(x, y, tileSize) {
     super(x + (tileSize - 38) / 2, y + tileSize - 42, 38, 42);
+    this.isBoss = true;     // 頭目標記 → 死亡事件改用 boss-defeat
     this.hp = 3; this.maxHp = 3;
     this.speed = 90;        // px/s
     this.chargeSpeed = 360; // px/s

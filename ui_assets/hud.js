@@ -27,6 +27,7 @@
     stage: 1,
     time: 400,
     maxTime: 400,
+    ammo: 0,
     visible: false
   };
 
@@ -56,6 +57,8 @@
     '.mario-hud .coins .value{ display:flex; align-items:center; gap:6px; }',
     '.mario-hud .coin-icon{ width:18px; height:18px; image-rendering:pixelated; }',
     '.mario-hud .health .value{ display:flex; align-items:center; gap:4px; }',
+    '.mario-hud .ammo .value{ font-size:14px; }',
+    '.mario-hud .ammo .value.hidden{ display:none; }',
     '.mario-hud .heart{ width:20px; height:20px; image-rendering:pixelated; }',
     '.mario-hud .heart.empty{ opacity:.28; filter:grayscale(1); }',
     '.mario-hud .time.low .value{ color:#ff5a5a; animation:hud-blink .5s steps(2) infinite; }',
@@ -142,6 +145,7 @@
       '<div class="col score">' +
         '<span class="label">Score</span>' +
         '<span class="value" data-role="score">000000</span>' +
+        '<span class="value ammo hidden" data-role="ammo">🔫 ×0</span>' +
       '</div>' +
       '<div class="col coins">' +
         '<span class="label">Coins</span>' +
@@ -151,6 +155,10 @@
       '<div class="col world">' +
         '<span class="label">World</span>' +
         '<span class="value" data-role="world">1-1</span>' +
+      '</div>' +
+      '<div class="col lives">' +
+        '<span class="label">Lives</span>' +
+        '<span class="value" data-role="lives">×3</span>' +
       '</div>' +
       '<div class="col health">' +
         '<span class="label">Health</span>' +
@@ -162,8 +170,10 @@
       '</div>';
 
     els.score = root.querySelector('[data-role="score"]');
+    els.ammo = root.querySelector('[data-role="ammo"]');
     els.coins = root.querySelector('[data-role="coins"]');
     els.world = root.querySelector('[data-role="world"]');
+    els.lives = root.querySelector('[data-role="lives"]');
     els.hearts = root.querySelector('[data-role="hearts"]');
     els.time = root.querySelector('[data-role="time"]');
     els.timeCol = root.querySelector('.time');
@@ -184,8 +194,13 @@
   function render() {
     if (!els.score) return;
     els.score.textContent = pad(state.score, 6);
+    if (els.ammo) {
+      els.ammo.textContent = '🔫 ×' + state.ammo;
+      els.ammo.classList.toggle('hidden', state.ammo <= 0);
+    }
     els.coins.textContent = '×' + pad(state.coins, 2);
     els.world.textContent = state.world + '-' + state.stage;
+    if (els.lives) els.lives.textContent = '×' + state.lives;
     renderHearts();
     els.time.textContent = pad(Math.ceil(state.time), 3);
     els.timeCol.classList.toggle('low', state.time <= 60);
@@ -290,8 +305,15 @@
       if (S.time != null) state.time = S.time;
       if (S.world != null) state.world = S.world;
       if (S.stage != null) state.stage = S.stage;
+      if (S.ammo != null) state.ammo = Math.max(0, Math.floor(S.ammo));
       render();
       return true;
+    },
+
+    /** 設定子彈數（顯示在 Score 下方；0 時隱藏）。 */
+    setAmmo: function (v) {
+      state.ammo = Math.max(0, Math.floor(v));
+      render();
     },
 
     setWorld: function (world, stage) {
@@ -318,7 +340,8 @@
     getState: function () {
       return {
         score: state.score, coins: state.coins, lives: state.lives,
-        health: state.health, world: state.world, stage: state.stage, time: state.time
+        health: state.health, world: state.world, stage: state.stage, time: state.time,
+        ammo: state.ammo
       };
     },
 

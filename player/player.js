@@ -100,6 +100,7 @@ class Player {
 
     // ---- 道具 ----
     this.hasGun = false;    // 是否持有手槍（問號磚掉落；死亡／換關重置）
+    this.ammo = 0;          // 子彈數（每撿到一把槍 +6；打光 → hasGun 歸 false）
   }
 
   /** B 契約別名：invuln 即 invincible（EntityManager Combat 讀 player.invuln） */

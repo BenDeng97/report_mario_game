@@ -511,27 +511,35 @@
             ctx.fillText('?', sx + tileSize / 2, sy + tileSize / 2 + 1);
           }
 
-          // 3／9 平常由 B 繪製；debug 模式才畫半透明標記，
-          // 方便 C 在 sandbox 檢查出生點與旗幟位置。
-          if (this.debug) {
-            if (code === TILE_CODES.ENEMY_SPAWN) {
-              ctx.fillStyle = 'rgba(220, 40, 40, 0.62)';
-              ctx.fillRect(sx + 4, sy + 4, tileSize - 8, tileSize - 8);
-              ctx.fillStyle = '#fff';
-              ctx.font = `bold ${Math.floor(tileSize * 0.5)}px sans-serif`;
-              ctx.textAlign = 'center';
-              ctx.textBaseline = 'middle';
-              ctx.fillText('E', sx + tileSize / 2, sy + tileSize / 2 + 1);
-            } else if (code === TILE_CODES.FLAG) {
-              ctx.fillStyle = 'rgba(30, 150, 70, 0.8)';
-              ctx.fillRect(sx + tileSize / 2 - 2, sy, 4, tileSize);
-              ctx.beginPath();
-              ctx.moveTo(sx + tileSize / 2 + 2, sy + 2);
-              ctx.lineTo(sx + tileSize - 4, sy + tileSize * 0.24);
-              ctx.lineTo(sx + tileSize / 2 + 2, sy + tileSize * 0.46);
-              ctx.closePath();
-              ctx.fill();
-            }
+          // 9＝終點旗幟：任何模式都繪製（桿＋三角旗）。
+          // 3 由 B 繪製（生成敵人實體）；除錯模式的出生點標記如下。
+          if (code === TILE_CODES.FLAG) {
+            // 金屬桿
+            ctx.fillStyle = '#c8c8d0';
+            ctx.fillRect(sx + tileSize / 2 - 2, sy, 4, tileSize);
+            // 桿頂金色小球
+            ctx.fillStyle = '#ffd800';
+            ctx.beginPath();
+            ctx.arc(sx + tileSize / 2, sy, 4, 0, Math.PI * 2);
+            ctx.fill();
+            // 三角旗
+            ctx.fillStyle = '#1e9646';
+            ctx.beginPath();
+            ctx.moveTo(sx + tileSize / 2 + 2, sy + 2);
+            ctx.lineTo(sx + tileSize - 2, sy + tileSize * 0.26);
+            ctx.lineTo(sx + tileSize / 2 + 2, sy + tileSize * 0.5);
+            ctx.closePath();
+            ctx.fill();
+          }
+
+          if (this.debug && code === TILE_CODES.ENEMY_SPAWN) {
+            ctx.fillStyle = 'rgba(220, 40, 40, 0.62)';
+            ctx.fillRect(sx + 4, sy + 4, tileSize - 8, tileSize - 8);
+            ctx.fillStyle = '#fff';
+            ctx.font = `bold ${Math.floor(tileSize * 0.5)}px sans-serif`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('E', sx + tileSize / 2, sy + tileSize / 2 + 1);
           }
         }
       }
