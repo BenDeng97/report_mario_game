@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>memberC_levels — 關卡預覽 sandbox</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --panel: rgba(12, 18, 30, 0.88);
+      --line: rgba(255, 255, 255, 0.16);
+      --text: #e8eefc;
+      --muted: #9fb0cc;
+      --accent: #ffd447;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: radial-gradient(circle at 50% 0%, #22365c 0%, #101725 55%, #070b13 100%);
+      color: var(--text);
+      font-family: "Segoe UI", "Microsoft JhengHei", system-ui, sans-serif;
+    }
+
+    .shell {
+      width: min(96vw, 1000px);
+      padding: 18px;
+    }
+
+    h1 {
+      margin: 0 0 10px;
+      font-size: 20px;
+      letter-spacing: 0.02em;
+    }
+
+    .stage {
+      position: relative;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      overflow: hidden;
+      background: #5c94fc;
+      box-shadow: 0 18px 60px rgba(0, 0, 0, 0.45);
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: auto;
+      image-rendering: pixelated;
+    }
+
+    .hud {
+      margin-top: 12px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 14px;
+      align-items: center;
+      padding: 12px 14px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: var(--panel);
+      font-size: 13px;
+      line-height: 1.5;
+    }
+
+    .hud .name {
+      color: var(--accent);
+      font-weight: 700;
+      font-size: 15px;
+    }
+
+    .hud .muted { color: var(--muted); }
+
+    .pill {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid var(--line);
+      white-space: nowrap;
+    }
+
+    .help {
+      margin-top: 10px;
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.7;
+    }
+
+    kbd {
+      display: inline-block;
+      min-width: 24px;
+      padding: 1px 6px;
+      border: 1px solid var(--line);
+      border-bottom-width: 2px;
+      border-radius: 5px;
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text);
+      font: inherit;
+      text-align: center;
+    }
+
+    .error {
+      margin-top: 12px;
+      padding: 12px 14px;
+      border: 1px solid rgba(255, 105, 105, 0.55);
+      border-radius: 10px;
+      background: rgba(80, 10, 20, 0.55);
+      color: #ffd9d9;
+      font-size: 13px;
+      line-height: 1.6;
+      white-space: pre-wrap;
+    }
+
+    .error[hidden] { display: none; }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <h1>C 組關卡預覽</h1>
+
+    <div class="stage">
+      <canvas id="game" width="800" height="480"></canvas>
+    </div>
+
+    <div class="hud" id="hud">
+      <span class="name">載入中…</span>
+    </div>
+
+    <div class="help">
+      <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> 切換關卡　
+      <kbd>←</kbd> <kbd>→</kbd> 平移攝影機　
+      <kbd>R</kbd> 重置目前關卡　
+      <kbd>D</kbd> 開關 3／9 除錯標記
+      <br />
+      紅色 <b>E</b> = 怪物出生點（代號 3）；綠色旗子 = 終點（代號 9）。
+    </div>
+
+    <div class="error" id="error" hidden></div>
+  </main>
+
+  <script>
+    // 讓 loader.js 在獨立測試時也能取得和 shared.js 相同的常數。
+    // 正式遊戲會由 shared.js 提供；這個 sandbox 不會被 index.html 載入。
+    const TILE = 32;
+    const CANVAS_W = 800;
+    const CANVAS_H = 480;
+    const camera = { x: 0 };
+  </script>
+  <script src="loader.js"></script>
+  <script>
+    (() => {
+      'use strict';
+
+      const canvas = document.getElementById('game');
+      const ctx = canvas.getContext('2d');
+      const hud = document.getElementById('hud');
+      const errorBox = document.getElementById('error');
+
+      const PAN_SPEED = 7;
+      const held = new Set();
+      let loader = null;
+      let debugMarkers = true;
+
+      const loaderInstance = new LevelLoader({
+        debug: true,
+        onLevelChange(snapshot) {
+          camera.x = 0;
+          renderHud(snapshot);
+        },
+      });
+      loader = loaderInstance;
+
+      function renderHud(snapshot) {
+        const level = snapshot.level;
+        if (!level) return;
+
+        const stats = level.stats;
+        const warnings = snapshot.warnings || [];
+        const density = stats.tilesPerEnemy
+          ? `每 ${stats.tilesPerEnemy.toFixed(1)} 格 1 隻`
+          : '無敵人';
+
+        hud.innerHTML = [
+          `<span class="name">${snapshot.index + 1}. ${level.name}</span>`,
+          `<span class="pill">${level.width} × ${level.height} 格</span>`,
+          `<span class="pill">${level.pixelW} px 長</span>`,
+          `<span class="pill">怪物 ${stats.enemyCount}（${density}）</span>`,
+          `<span class="pill">問號磚 ${stats.questionCount}</span>`,
+          `<span class="pill">旗幟 ${stats.flagCount}</span>`,
+          `<span class="muted">出生點 (${level.spawn.x}, ${level.spawn.y})｜旗幟 (${
+            level.flagTile ? `${level.flagTile.x}, ${level.flagTile.y}` : '—'
+          })</span>`,
+          warnings.length
+            ? `<span class="pill" style="color:#ffd27d">警告 ${warnings.length}</span>`
+            : '',
+        ].join('');
+
+        if (warnings.length > 0) {
+          console.warn(`[sandbox] ${level.name} 警告：`, warnings);
+        }
+      }
+
+      function clampCamera() {
+        if (!loader.current) return;
+        const maxX = Math.max(0, loader.pixelW - CANVAS_W);
+        camera.x = Math.max(0, Math.min(camera.x, maxX));
+      }
+
+      function frame() {
+        if (held.has('ArrowLeft')) camera.x -= PAN_SPEED;
+        if (held.has('ArrowRight')) camera.x += PAN_SPEED;
+        clampCamera();
+
+        ctx.fillStyle = '#5c94fc';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        if (loader.current) {
+          loader.draw(ctx);
+        } else {
+          ctx.fillStyle = '#ffffff';
+          ctx.font = '20px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('正在載入關卡…', canvas.width / 2, canvas.height / 2);
+        }
+
+        requestAnimationFrame(frame);
+      }
+
+      async function loadIndex(index) {
+        try {
+          await loader.load(index);
+        } catch (error) {
+          showError(error);
+        }
+      }
+
+      function showError(error) {
+        errorBox.hidden = false;
+        errorBox.textContent = String(error && error.stack ? error.stack : error);
+        console.error(error);
+      }
+
+      window.addEventListener('keydown', async (event) => {
+        if (event.code === 'ArrowLeft' || event.code === 'ArrowRight') {
+          held.add(event.code);
+          event.preventDefault();
+          return;
+        }
+
+        if (event.code === 'Digit1') { await loadIndex(0); event.preventDefault(); }
+        if (event.code === 'Digit2') { await loadIndex(1); event.preventDefault(); }
+        if (event.code === 'Digit3') { await loadIndex(2); event.preventDefault(); }
+
+        if (event.code === 'KeyR') {
+          try {
+            loader.resetLevel();
+          } catch (error) {
+            showError(error);
+          }
+          event.preventDefault();
+        }
+
+        if (event.code === 'KeyD') {
+          debugMarkers = !debugMarkers;
+          loader.debug = debugMarkers;
+          if (loader.current) loader.current.debug = debugMarkers;
+          event.preventDefault();
+        }
+      });
+
+      window.addEventListener('keyup', (event) => {
+        held.delete(event.code);
+      });
+
+      window.addEventListener('blur', () => held.clear());
+
+      // 方便在瀏覽器 console 直接操作
+      window.memberC = { loader, loadIndex };
+
+      loader
+        .load(0)
+        .then(() => {
+          errorBox.hidden = true;
+          requestAnimationFrame(frame);
+        })
+        .catch((error) => {
+          showError(error);
+          requestAnimationFrame(frame);
+        });
+    })();
+  </script>
+</body>
+</html>
