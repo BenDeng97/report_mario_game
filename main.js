@@ -30,6 +30,7 @@ let player = null;      // Player 實例
 let grid = null;        // spawnFromMap 用的關卡副本（level_03 會改 boss 格）
 let hitStop = 0;        // 打擊凍結計數（>0 時跳過更新）
 let deadT = 0;          // 死亡倒數（秒）
+let gunCd = 0;          // 開槍冷卻（秒）
 let debug = false;      // F3 除錯資訊
 let audioReady = false; // 使用者互動後才能發聲
 
@@ -37,11 +38,13 @@ let audioReady = false; // 使用者互動後才能發聲
 const input = {
   left: false, right: false, up: false, down: false,
   jumpHeld: false, jumpPressed: false, attackPressed: false,
+  shootPressed: false,
 };
 
 function clearInput() {
   input.left = input.right = input.up = input.down = false;
   input.jumpHeld = input.jumpPressed = input.attackPressed = false;
+  input.shootPressed = false;
 }
 
 // ---- B 的音效事件名 → D 的 SFX 名對映（未知名稱 playSFX 會自動跳過）----
@@ -80,8 +83,9 @@ window.addEventListener('keydown', (e) => {
       e.preventDefault();
       break;
     case 'KeyJ': case 'KeyX': input.attackPressed = true; break;
+    case 'KeyK': input.shootPressed = true; break; // 開槍（需撿到槍）
     case 'KeyH': if (manager) manager.debugHitboxes = !manager.debugHitboxes; break;
-    case 'KeyK': if (manager) manager.triggerWonder(15); break;
+    case 'KeyL': if (manager) manager.triggerWonder(15); break; // 除錯：奇蹟時間
   }
 });
 
@@ -150,6 +154,7 @@ function setupLevel() {
   camera.x = 0;
   hitStop = 0;
   deadT = 0;
+  gunCd = 0;
 }
 
 function playLevelBGM() {
@@ -293,6 +298,8 @@ function respawn() {
   player.hp = player.maxHp;
   player.dead = false;
   player.invuln = 1; // 重生無敵幀
+  player.hasGun = false; // 死亡失去手槍
+  gunCd = 0;
   deadT = 0;
   State.health = player.hp;
   State.time = 400;
@@ -330,10 +337,32 @@ function update(dt) {
   if (fe.damage > 0) { player.hp -= fe.damage; player.invuln = 1.2; }
   if (fe.bounceVy != null) { player.vy = fe.bounceVy; player.grounded = false; }
   if (fe.healed > 0) player.hp = Math.min(player.maxHp, player.hp + fe.healed);
-  if (fe.coinsGained) State.coins += fe.coinsGained;
+  if (fe.pickupGun) player.hasGun = true; // 撿到槍：K 鍵開火（死亡／換關重置）
+  if (fe.coinsGained) {
+    State.coins += fe.coinsGained;
+    State.score += fe.coinsGained * 100;   // 金幣 +100／枚
+  }
+  // 打倒怪物 +100／隻（enemy-defeat 事件計數）
+  let defeats = 0;
+  for (const s of fe.soundEvents) if (s === 'enemy-defeat') defeats++;
+  if (defeats > 0) State.score += defeats * 100;
   for (const s of fe.soundEvents) AudioManager.playSFX(SFX_MAP[s] || s);
   if (fe.hitStopFrames) hitStop = Math.max(hitStop, fe.hitStopFrames);
   if (fe.knockback) { player.vx = fe.knockback.vx; player.vy = fe.knockback.vy; } // 最後套，可覆蓋 vy
+
+  // HUD 血量同步（HUD 讀 window.State.health）
+  State.health = Math.max(0, Math.min(player.maxHp, player.hp));
+
+  // ---- 開槍（K 鍵；需持有手槍；0.25s 冷卻）----
+  gunCd = Math.max(0, gunCd - dt);
+  if (input.shootPressed && player.hasGun && !player.dead && gunCd <= 0) {
+    gunCd = 0.25;
+    const dir = player.facing;
+    const bx = player.x + player.width / 2 + dir * (player.width / 2 + 6);
+    const by = player.y + 16;
+    manager.spawnBullet(bx, by, dir);
+    AudioManager.playSFX('fireball');
+  }
 
   // 掉落深淵 → 視為 hp 歸零，走同一死亡流程
   if (player.y > CANVAS_H + 100 && !player.dead) player.hp = 0;
@@ -379,6 +408,7 @@ function update(dt) {
   // 么次輸入於幀尾清除（jumpPressed／attackPressed 只在按下瞬間有效）
   input.jumpPressed = false;
   input.attackPressed = false;
+  input.shootPressed = false;
   HUD.refresh();
 }
 

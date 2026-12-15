@@ -3,9 +3,12 @@
 //
 //   QuestionTotem（地圖代號 2）：瑪利歐問問方塊造型的圖騰柱。
 //     從下方頂撞（玩家上升中、頭部頂到方塊底面）或近戰揮砍皆可觸發，
-//     觸發後噴出金幣（PhysicsCoin）與能量球（EnergyOrb），方塊轉為用過狀態。
+//     觸發後噴出金幣（PhysicsCoin），25% 機率改噴槍拾取物（GunPickup）、
+//     否則噴能量球（EnergyOrb），方塊轉為用過狀態。
 //   PhysicsCoin：受重力彈跳、靠近玩家會被磁力吸引的gold coins。
 //   EnergyOrb：能量球，飄浮後追向玩家，拾取回 1 點 HP（上限 maxHp）。
+//   GunPickup：槍拾取物（問號磚稀有掉落），輕追蹤後被拾取，
+//     輸出 frameEvents.pickupGun，遊戲端據以設定 player.hasGun。
 //   WonderSeed（地圖代號 12）：奇蹟種子。玩家碰觸後由 manager 啟動
 //     15 秒奇蹟時間（地面怪同步跳 + 畫面頂端金幣雨）。
 //
@@ -13,6 +16,8 @@
 // =============================================================
 
 const SOLID_TILE = 1;
+
+const GUN_DROP_CHANCE = 0.25; // 問號磚噴出槍的機率
 
 function tileSolid(mapGrid, col, row) {
   if (!mapGrid) return false;
@@ -59,12 +64,14 @@ export class QuestionTotem {
     this.bumpT = 0.18;
     const fe = world.frameEvents;
     fe.soundEvents.push('block-open');
-    // 噴出 2 金幣 + 1 能量球（由 manager 提供的生成回呼）
+    // 噴出 2 金幣 +（25% 機率槍拾取物，否則 1 顆能量球）（由 manager 提供的生成回呼）
     if (world.spawnCoin) {
       world.spawnCoin(this.x + this.w * 0.3, this.y - 6, -1.5 - Math.random(), -7);
       world.spawnCoin(this.x + this.w * 0.7, this.y - 6, 1.5 + Math.random(), -7.5);
     }
-    if (world.spawnOrb) {
+    if (Math.random() < GUN_DROP_CHANCE && world.spawnGun) {
+      world.spawnGun(this.x + this.w / 2 - 9, this.y - 14);
+    } else if (world.spawnOrb) {
       world.spawnOrb(this.x + this.w / 2 - 7, this.y - 10);
     }
     return true;
@@ -346,6 +353,81 @@ export class EnergyOrb {
     ctx.closePath();
     ctx.fill();
     ctx.restore();
+    ctx.restore();
+  }
+}
+
+// =============================================================
+// GunPickup — 槍拾取物（問號磚稀有掉落）
+// =============================================================
+
+export class GunPickup {
+  constructor(x, y) {
+    this.type = 'pickup';
+    this.x = x; this.y = y;
+    this.w = 18; this.h = 12;
+    this.vx = (Math.random() - 0.5) * 1.2;
+    this.vy = -3.5;
+    this.t = 0;
+    this.homing = false;
+    this.remove = false;
+  }
+
+  get bounds() { return { x: this.x, y: this.y, w: this.w, h: this.h }; }
+  get centerX() { return this.x + this.w / 2; }
+  get centerY() { return this.y + this.h / 2; }
+
+  update(dt, world) {
+    const { player } = world;
+    const f = dt * 60;
+    this.t += dt;
+
+    // 0.5 秒後輕度追蹤玩家（比能量球弱，保留「撿道具」感）
+    if (!this.homing && this.t > 0.5) this.homing = true;
+    if (this.homing && player && !player.dead) {
+      const dx = player.centerX - this.centerX;
+      const dy = player.centerY - this.centerY;
+      const dist = Math.max(1, Math.hypot(dx, dy));
+      this.vx += (dx / dist) * 0.6 * f;
+      this.vy += (dy / dist) * 0.6 * f;
+      const sp = Math.hypot(this.vx, this.vy);
+      if (sp > 6) { this.vx = this.vx / sp * 6; this.vy = this.vy / sp * 6; }
+    } else {
+      this.vy += 0.12 * f; // 輕微重力飄浮
+    }
+    this.x += this.vx * f;
+    this.y += this.vy * f;
+
+    if (player && !player.dead && overlap(this.bounds, player)) {
+      // 拾取：邊界——只輸出事件，hasGun 由遊戲端套用
+      world.frameEvents.pickupGun = true;
+      world.frameEvents.soundEvents.push('powerup');
+      this.remove = true;
+    }
+  }
+
+  draw(ctx) {
+    const cx = this.centerX;
+    const cy = this.centerY + Math.sin(this.t * 3) * 2; // 浮空擺動
+    ctx.save();
+    // 金色光暈（脈動）
+    const grad = ctx.createRadialGradient(cx, cy, 1, cx, cy, 14);
+    grad.addColorStop(0, `rgba(255,210,90,${0.55 + 0.25 * Math.sin(this.t * 6)})`);
+    grad.addColorStop(1, 'rgba(255,210,90,0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 14, 0, Math.PI * 2);
+    ctx.fill();
+    // 像素手槍（朝右）
+    ctx.translate(cx - 9, cy - 5);
+    ctx.fillStyle = '#3b3b46';
+    ctx.fillRect(0, 1, 16, 5);   // 槍身/滑套
+    ctx.fillStyle = '#5a5a68';
+    ctx.fillRect(0, 1, 16, 2);   // 上_highlight
+    ctx.fillStyle = '#6b4a2b';
+    ctx.fillRect(2, 6, 5, 7);    // 握把
+    ctx.fillStyle = '#2b2b33';
+    ctx.fillRect(14, 0, 3, 3);   // 準星
     ctx.restore();
   }
 }

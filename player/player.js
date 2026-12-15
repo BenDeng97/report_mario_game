@@ -97,6 +97,9 @@ class Player {
     this.attackCd = 0;      // 揮砍冷卻
     this.attackDir = null;  // 'RIGHT' | 'LEFT' | 'UP' | 'DOWN'
     this.attackBox = null;  // { x, y, w, h, dir }（世界座標；EntityManager 讀取）
+
+    // ---- 道具 ----
+    this.hasGun = false;    // 是否持有手槍（問號磚掉落；死亡／換關重置）
   }
 
   /** B 契約別名：invuln 即 invincible（EntityManager Combat 讀 player.invuln） */
@@ -397,6 +400,22 @@ class Player {
       ctx.moveTo(sx + this.width - 3, sy + this.height + 2);
       ctx.lineTo(sx + this.width - 3, sy + this.height + 8);
       ctx.stroke();
+    }
+
+    // 持有手槍：依 facing 顯示在身前（像素手槍）
+    if (this.hasGun) {
+      const gy = sy + 14;
+      const dir = this.facing; // 1 右 / -1 左
+      ctx.save();
+      ctx.translate(dir === 1 ? sx + this.width - 2 : sx + 2, gy);
+      ctx.scale(dir, 1);
+      ctx.fillStyle = '#3b3b46';
+      ctx.fillRect(0, 0, 14, 4);   // 槍身
+      ctx.fillStyle = '#5a5a68';
+      ctx.fillRect(0, 0, 14, 1.5); // 上高光
+      ctx.fillStyle = '#6b4a2b';
+      ctx.fillRect(1, 4, 4, 5);    // 握把
+      ctx.restore();
     }
 
     ctx.restore();
