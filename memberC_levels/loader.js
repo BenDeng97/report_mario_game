@@ -9,6 +9,9 @@
 //
 // 地格代號（與全隊約定一致）：
 //   0 = 空氣、1 = 地板／牆壁、2 = 問號磚、3 = 巡邏怪出生點、9 = 終點旗
+//   memberB 新增（圖例字元 a–d）：
+//   14 = 天花板伏擊怪（a）、15 = 靈魂召喚者（b）、16 = 彈跳甲蟲（c）、17 = 噴唾飛兵（d）
+//   13 = 盾衛 Boss（由 main.js 執行期寫入，JSON 不使用）
 //
 // 這個檔案只依賴 shared.js 的全域常數（若有載入）：
 //   TILE、camera、CANVAS_W
@@ -24,9 +27,14 @@
     QUESTION: 2,
     ENEMY_SPAWN: 3,
     FLAG: 9,
+    BOSS: 13,
+    AMBUSHER: 14,
+    SUMMONER: 15,
+    SPRINGBEETLE: 16,
+    SPITTER: 17,
   });
 
-  const ALLOWED_CODES = new Set([0, 1, 2, 3, 9]);
+  const ALLOWED_CODES = new Set([0, 1, 2, 3, 9, 13, 14, 15, 16, 17]);
   const CHAR_TO_CODE = Object.freeze({
     '.': 0,
     '0': 0,
@@ -34,6 +42,10 @@
     '2': 2,
     '3': 3,
     '9': 9,
+    'a': 14,
+    'b': 15,
+    'c': 16,
+    'd': 17,
   });
 
   const FALLBACK_TILE_SIZE = 32;
@@ -168,7 +180,7 @@
           const trimmed = cell.trim();
           if (trimmed.length === 0) {
             throw makeError(
-              label + `：rows[${y}][${x}] 是空白字元，請使用 0～9 或 '.'。`
+              label + `：rows[${y}][${x}] 是空白字元，請使用圖例字元（0/1/2/3/9/a/b/c/d 或 '.'）。`
             );
           }
           if (trimmed.length > 1) {
@@ -179,7 +191,7 @@
           code = CHAR_TO_CODE[trimmed];
           if (code === undefined) {
             throw makeError(
-              label + `：rows[${y}][${x}] 出現非法代號 "${trimmed}"，只允許 0/1/2/3/9 或 '.'。`
+              label + `：rows[${y}][${x}] 出現非法代號 "${trimmed}"，只允許 0/1/2/3/9/a/b/c/d 或 '.'。`
             );
           }
         } else {
@@ -190,7 +202,7 @@
 
         if (!ALLOWED_CODES.has(code)) {
           throw makeError(
-            label + `：rows[${y}][${x}] 用了未定義代號 ${code}，只允許 0/1/2/3/9。`
+            label + `：rows[${y}][${x}] 用了未定義代號 ${code}，只允許 0/1/2/3/9/13～17。`
           );
         }
 
@@ -281,6 +293,7 @@
     // ---- 掃描旗幟、敵人、問號磚 ----
     const flagTiles = [];
     const enemySpawns = [];
+    const specialEnemies = []; // memberB 新敵（14～17）
     const questionBlocks = [];
 
     for (let y = 0; y < height; y += 1) {
@@ -295,6 +308,21 @@
               `怪物出生點 (${x}, ${y}) 下方不是地板，巡邏怪可能會直接掉落。`
             );
           }
+        } else if (code === TILE_CODES.SPRINGBEETLE) {
+          // 彈跳甲蟲是地面型，需要地板
+          specialEnemies.push({ x, y, code });
+          if (tileAt(x, y + 1) !== TILE_CODES.GROUND) {
+            warnings.push(
+              `彈跳甲蟲出生點 (${x}, ${y}) 下方不是地板，甲蟲可能會直接掉落。`
+            );
+          }
+        } else if (
+          code === TILE_CODES.AMBUSHER ||
+          code === TILE_CODES.SUMMONER ||
+          code === TILE_CODES.SPITTER
+        ) {
+          // 伏擊怪／召喚者／飛兵都是懸浮或吊掛型，不需要地板
+          specialEnemies.push({ x, y, code });
         } else if (code === TILE_CODES.QUESTION) {
           questionBlocks.push({ x, y });
         }
@@ -317,8 +345,8 @@
       );
     }
 
-    if (enemySpawns.length === 0) {
-      warnings.push('這關沒有任何怪物出生點（代號 3）。');
+    if (enemySpawns.length === 0 && specialEnemies.length === 0) {
+      warnings.push('這關沒有任何怪物出生點（代號 3 或 a／b／c／d）。');
     }
 
     // ---- tileSize ----
@@ -391,6 +419,7 @@
       flagTile,
       flagTiles,
       enemySpawns,
+      specialEnemies,
       questionBlocks,
       warnings,
     };
@@ -424,7 +453,16 @@
         : null;
       this.flagTiles = normalized.flagTiles.map((tile) => ({ ...tile }));
       this.enemySpawns = normalized.enemySpawns.map((tile) => ({ ...tile }));
+      this.specialEnemies = normalized.specialEnemies.map((e) => ({ ...e }));
       this.questionBlocks = normalized.questionBlocks.map((tile) => ({ ...tile }));
+
+      const specialCounts = { ambushers: 0, summoners: 0, springBeetles: 0, spitters: 0 };
+      for (const e of this.specialEnemies) {
+        if (e.code === TILE_CODES.AMBUSHER) specialCounts.ambushers += 1;
+        else if (e.code === TILE_CODES.SUMMONER) specialCounts.summoners += 1;
+        else if (e.code === TILE_CODES.SPRINGBEETLE) specialCounts.springBeetles += 1;
+        else if (e.code === TILE_CODES.SPITTER) specialCounts.spitters += 1;
+      }
 
       this.stats = {
         width: this.width,
@@ -432,11 +470,18 @@
         pixelW: this.pixelW,
         pixelH: this.pixelH,
         enemyCount: this.enemySpawns.length,
+        specialEnemyCount: this.specialEnemies.length,
+        ...specialCounts,
         questionCount: this.questionBlocks.length,
         flagCount: this.flagTiles.length,
         tilesPerEnemy:
-          this.enemySpawns.length > 0
-            ? Number((this.width / this.enemySpawns.length).toFixed(2))
+          this.enemySpawns.length + this.specialEnemies.length > 0
+            ? Number(
+                (
+                  this.width /
+                  (this.enemySpawns.length + this.specialEnemies.length)
+                ).toFixed(2)
+              )
             : null,
       };
     }
@@ -532,14 +577,22 @@
             ctx.fill();
           }
 
-          if (this.debug && code === TILE_CODES.ENEMY_SPAWN) {
+          // 除錯標記：3＝E、a＝A、b＝S、c＝B、d＝F
+          const debugMark =
+            code === TILE_CODES.ENEMY_SPAWN ? 'E'
+            : code === TILE_CODES.AMBUSHER ? 'A'
+            : code === TILE_CODES.SUMMONER ? 'S'
+            : code === TILE_CODES.SPRINGBEETLE ? 'B'
+            : code === TILE_CODES.SPITTER ? 'F'
+            : null;
+          if (this.debug && debugMark !== null) {
             ctx.fillStyle = 'rgba(220, 40, 40, 0.62)';
             ctx.fillRect(sx + 4, sy + 4, tileSize - 8, tileSize - 8);
             ctx.fillStyle = '#fff';
             ctx.font = `bold ${Math.floor(tileSize * 0.5)}px sans-serif`;
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
-            ctx.fillText('E', sx + tileSize / 2, sy + tileSize / 2 + 1);
+            ctx.fillText(debugMark, sx + tileSize / 2, sy + tileSize / 2 + 1);
           }
         }
       }
@@ -672,6 +725,12 @@
     get enemySpawns() {
       return this._current
         ? this._current.enemySpawns.map((tile) => ({ ...tile }))
+        : [];
+    }
+
+    get specialEnemies() {
+      return this._current
+        ? this._current.specialEnemies.map((e) => ({ ...e }))
         : [];
     }
 
