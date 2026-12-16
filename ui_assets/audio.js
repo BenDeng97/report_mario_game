@@ -159,6 +159,26 @@
       for (var i = 0; i < notes.length; i++)
         tone({ freq: noteFreq(notes[i]), dur: 0.14, type: 'square', vol: 0.35, when: t + i * 0.1 });
     },
+    spit: function (t) { // 噴酸飛怪吐酸：短促下滑音＋酸液噴 Noise
+      tone({ freq: 520, sweepTo: 140, dur: 0.09, type: 'sawtooth', vol: 0.18 });
+      noise({ dur: 0.07, vol: 0.22, filterFreq: 3200 });
+    },
+    ambushDrop: function (t) { // 天花板伏擊怪俯衝：快速下墜 Whoosh
+      tone({ freq: 820, sweepTo: 240, dur: 0.18, type: 'sawtooth', vol: 0.2 });
+      noise({ dur: 0.12, vol: 0.15, filterFreq: 2400, when: t + 0.02 });
+    },
+    ambushLand: function (t) { // 伏擊 Landing：沉重低頻撞擊
+      tone({ freq: 150, sweepTo: 45, dur: 0.16, type: 'triangle', vol: 0.5 });
+      noise({ dur: 0.09, vol: 0.3, filterFreq: 500 });
+    },
+    soulSummon: function (t) { // 靈魂召喚：空靈上升音（雙層正弦）
+      tone({ freq: 190, sweepTo: 620, dur: 0.32, type: 'sine', vol: 0.28 });
+      tone({ freq: 380, sweepTo: 950, dur: 0.28, type: 'sine', vol: 0.1, when: t + 0.06 });
+    },
+    springBoing: function (t) { // 彈簧甲蟲彈飛：先升後降的彈簧音
+      tone({ freq: 280, sweepTo: 920, dur: 0.07, type: 'square', vol: 0.28 });
+      tone({ freq: 920, sweepTo: 260, dur: 0.14, type: 'square', vol: 0.22, when: t + 0.07 });
+    },
     hurt: function (t) { tone({ freq: 400, sweepTo: 100, dur: 0.25, type: 'sawtooth', vol: 0.3 }); },
     levelclear: function (t) {
       var notes = ['C5','E5','G5','C6','E6','G6','C7'];

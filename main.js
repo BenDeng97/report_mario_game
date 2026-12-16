@@ -57,6 +57,9 @@ const SFX_MAP = {
   'guard-charge': 'bump', 'guard-crash': 'bump',
   'wonder-seed': 'powerup', 'orb': 'coin', 'block-open': 'bump',
   'mushroom-bounce': 'powerup',
+  // memberB 怪物音效（第二批）
+  'spit': 'spit', 'ambush-drop': 'ambushDrop', 'ambush-land': 'ambushLand',
+  'soul-summon': 'soulSummon', 'spring-boing': 'springBoing',
 };
 
 // ---- 鍵盤（遊戲輸入用 e.code；Menus 用自己的 e.key 處理）----
