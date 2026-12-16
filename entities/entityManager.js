@@ -34,7 +34,8 @@
 //   player.attackBox = { x, y, w, h, dir } | null（dir: LEFT/RIGHT/UP/DOWN）
 // =============================================================
 
-import { PatrolCrawler, WingedFlyer, ShieldGuard, ENEMY_MAP_CODES } from './enemy.js';
+import { PatrolCrawler, WingedFlyer, ShieldGuard, SpitterFlyer, CeilingAmbusher,
+         SoulSummoner, SpringBeetle, ENEMY_MAP_CODES } from './enemy.js';
 import { QuestionTotem, PhysicsCoin, EnergyOrb, WonderSeed } from './items.js';
 import { SpikeHazard, CrumblingBridge, BounceMushroom, CrackedWall,
          RunawayPlatform, DelaySpike } from './traps.js';
@@ -55,6 +56,22 @@ function scaleBox(b, k) {
   };
 }
 
+// 圓心 vs 矩形重疊判定（投射物 hitbox 用）
+function circleBox(cx, cy, r, b) {
+  const nx = Math.max(b.x, Math.min(cx, b.x + b.w));
+  const ny = Math.max(b.y, Math.min(cy, b.y + b.h));
+  const dx = cx - nx, dy = cy - ny;
+  return dx * dx + dy * dy <= r * r;
+}
+
+// 固體地格判定（與 enemy.js SOLID_TILE === 1 慣例一致）
+function tileSolidCode(mapGrid, col, row) {
+  if (!mapGrid || row < 0 || row >= mapGrid.length) return false;
+  const rowArr = mapGrid[row];
+  if (!rowArr || col < 0 || col >= rowArr.length) return false;
+  return rowArr[col] === 1;
+}
+
 const STOMP_BOUNCE = -480;  // 踩踏後小彈跳（px/s）
 const POGO_BOUNCE = -720;   // 下劈 Pogo 高彈跳（px/s）
 const WONDER_JUMP_EVERY = 1.2; // 奇蹟時間：同步跳間隔（秒）
@@ -69,6 +86,7 @@ export class EntityManager {
     this.coins = [];      // PhysicsCoin
     this.orbs = [];       // EnergyOrb
     this.traps = [];      // Spike / Bridge / Mushroom / Wall / Platform / DelaySpike
+    this.projectiles = []; // 投射物（酸液彈 / 靈魂彈；玩家揮砍可反彈）
     this.particles = [];  // 碎裂 debris
     this.flashes = [];    // 爆炸紅圓閃光 { x, y, r, t }
     this.slashes = [];    // 揮砍新月弧 { x, y, dir, t }
@@ -89,6 +107,7 @@ export class EntityManager {
     this.coins = [];
     this.orbs = [];
     this.traps = [];
+    this.projectiles = [];
     this.particles = [];
     this.flashes = [];
     this.slashes = [];
@@ -104,15 +123,15 @@ export class EntityManager {
         const code = row[c];
         const x = c * tileSize;
         const y = r * tileSize;
+        // 怪物代號統一經 ENEMY_MAP_CODES 對照（含新增 13–16）
+        const EnemyCls = ENEMY_MAP_CODES[code];
+        if (EnemyCls) { this.enemies.push(new EnemyCls(x, y, tileSize)); continue; }
         switch (code) {
           case 2: this.items.push(new QuestionTotem(x, y, tileSize)); break;
-          case 3: this.enemies.push(new PatrolCrawler(x, y, tileSize)); break;
           case 4: this.traps.push(new SpikeHazard(x, y, tileSize)); break;
           case 5: this.traps.push(new CrumblingBridge(x, y, tileSize)); break;
           case 6: this.traps.push(new BounceMushroom(x, y, tileSize)); break;
           case 7: this.traps.push(new CrackedWall(x, y, tileSize)); break;
-          case 8: this.enemies.push(new WingedFlyer(x, y, tileSize)); break;
-          case 9: this.enemies.push(new ShieldGuard(x, y, tileSize)); break;
           case 10: this.traps.push(new RunawayPlatform(x, y, tileSize)); break;
           case 11: this.traps.push(new DelaySpike(x, y, tileSize)); break;
           case 12: this.items.push(new WonderSeed(x, y, tileSize)); break;
@@ -152,8 +171,28 @@ export class EntityManager {
       spawnDebris: (x, y, vx, vy, color) => this.particles.push({
         x, y, vx, vy, life: 0.6 + Math.random() * 0.4, color: color || '#999', size: 2 + Math.random() * 3,
       }),
+      // 投射物生成（SpitterFlyer 酸液 / SoulSummoner 靈魂彈）
+      spawnProjectile: (x, y, vx, vy, opts = {}) => this.spawnProjectile(x, y, vx, vy, opts),
       setWonder: (secs) => this.triggerWonder(secs),
     };
+  }
+
+  // ---- 投射物生成（公開方法；world 回呼與 sandbox 測試共用）----
+  // opts: { kind, r, dmg, life, source, homing?, turn?, speed? }
+  spawnProjectile(x, y, vx, vy, opts = {}) {
+    this.projectiles.push({
+      x, y, vx, vy,
+      r: opts.r ?? 5,
+      dmg: opts.dmg ?? 1,
+      life: opts.life ?? 4,
+      kind: opts.kind ?? 'acid',
+      source: opts.source ?? null,   // 發射者（反彈後對其造成傷害）
+      homing: !!opts.homing,         // 靈魂彈：緩慢轉向追蹤玩家
+      turn: opts.turn ?? 0,          // 轉向率 rad/s
+      speed: opts.speed ?? 0,        // 追蹤速度 px/s
+      deflected: false,              // 已被玩家揮砍反彈
+      remove: false,
+    });
   }
 
   // Phase 3 相容適配：不同成員的玩家實作物件欄位名稱不統一
@@ -222,6 +261,10 @@ export class EntityManager {
     this.resolveAffixEvents(frameEvents);
     this.updateWonder(dt, mapGrid);
 
+    // 1.8) 投射物更新（實體更新後、戰鬥判定前；
+    //      fe.damage === 0 守衛避免同幀多重傷害）
+    this.updateProjectiles(dt, mapGrid, player, frameEvents);
+
     // 2) 戰鬥／互動判定
     if (player && !player.dead) {
       this.resolveCombat(player, frameEvents);
@@ -234,6 +277,7 @@ export class EntityManager {
     this.coins = this.coins.filter(c => !c.remove && c.y <= 1200);
     this.orbs = this.orbs.filter(o => !o.remove);
     this.traps = this.traps.filter(t => !t.remove);
+    this.projectiles = this.projectiles.filter(p => !p.remove);
 
     return frameEvents;
   }
@@ -345,6 +389,126 @@ export class EntityManager {
     this.slashes = this.slashes.filter(s => s.t > 0);
     for (const r of this.rings) { r.t -= dt; r.r += r.vr * dt; }
     this.rings = this.rings.filter(r => r.t > 0);
+  }
+
+  // ---- 投射物：酸液彈 / 靈魂彈 ----
+  // 更新時序：實體更新後、resolveCombat 前。
+  //   - homing（靈魂彈）：以固定轉向率朝玩家轉彎、速度恆定
+  //   - 玩家揮砍反彈：速度反向 ×1.4（下限 240 px/s）、轉亮白、
+  //     對發射者造成 2 點傷害；反彈後對其他怪物造成 1 點傷害、
+  //     不再傷害玩家
+  //   - 撞固體地格 / 壽命耗盡 / 來源死亡（靈魂彈）→ 移除
+  updateProjectiles(dt, mapGrid, player, fe) {
+    const ts = this.tileSize;
+    const cols = (mapGrid && mapGrid[0]) ? mapGrid[0].length : 30;
+    for (const p of this.projectiles) {
+      if (p.remove) continue;
+      p.life -= dt;
+      if (p.life <= 0) { p.remove = true; continue; }
+
+      // 靈魂彈：召喚師死亡時一同消散
+      if (p.kind === 'soul' && p.source && p.source.dead) {
+        p.remove = true;
+        continue;
+      }
+
+      // homing 轉向（靈魂彈）：朝玩家方向以 turn 轉率轉彎、speed 恆定
+      if (p.homing && player && !player.dead) {
+        const targetAng = Math.atan2(player.centerY - p.y, player.centerX - p.x);
+        const curAng = Math.atan2(p.vy, p.vx);
+        let diff = targetAng - curAng;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        const maxTurn = p.turn * dt;
+        const ang = curAng + Math.max(-maxTurn, Math.min(maxTurn, diff));
+        p.vx = Math.cos(ang) * p.speed;
+        p.vy = Math.sin(ang) * p.speed;
+      }
+
+      // 玩家揮砍反彈判定（移動前、僅一次）
+      if (!p.deflected && player && !player.dead && player.attackBox &&
+          circleBox(p.x, p.y, p.r + 2, player.attackBox)) {
+        this.deflectProjectile(p, fe);
+        continue;
+      }
+
+      // 移動
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+
+      // 撞固體地格 → 移除（噴少量碎屑）
+      if (tileSolidCode(mapGrid, Math.floor(p.x / ts), Math.floor(p.y / ts))) {
+        p.remove = true;
+        for (let i = 0; i < 4; i++) {
+          this.particles.push({
+            x: p.x, y: p.y,
+            vx: (Math.random() - 0.5) * 3, vy: (Math.random() - 0.5) * 3,
+            life: 0.25,
+            color: p.deflected ? '#ffffff' : (p.kind === 'soul' ? '#8fd4ff' : '#a8ff5e'),
+            size: 2,
+          });
+        }
+        continue;
+      }
+
+      // 飛出地圖邊界 → 移除
+      if (p.x < -64 || p.x > cols * ts + 64 ||
+          p.y < -64 || p.y > mapGrid.length * ts + 64) {
+        p.remove = true;
+        continue;
+      }
+
+      // 命中判定
+      if (p.deflected) {
+        // 反彈後：對其他怪物（排除發射者）造成 1 點傷害
+        for (const e of this.enemies) {
+          if (e.dead || e === p.source) continue;
+          if (circleBox(p.x, p.y, p.r, e)) {
+            e.hurt(1, p.x, 'slash', fe);
+            p.remove = true;
+            break;
+          }
+        }
+      } else if (player && !player.dead && player.invuln <= 0 &&
+                 fe.damage === 0 && circleBox(p.x, p.y, p.r, player)) {
+        // 命中玩家（fe.damage === 0 守衛避免同幀多重傷害）
+        fe.damage = p.dmg;
+        fe.hurtPlayer = true;
+        const dir = player.centerX < p.x ? -1 : 1;
+        fe.knockback = { vx: dir * 300, vy: -360 };
+        fe.hitStopFrames = Math.max(fe.hitStopFrames, 6);
+        fe.soundEvents.push('hurt');
+        p.remove = true;
+      }
+    }
+  }
+
+  // 揮砍反彈：速度反向 ×1.4（下限 240 px/s）、轉亮白、
+  // 對發射者造成 2 點傷害；反彈後不再追蹤玩家、壽命延長
+  deflectProjectile(p, fe) {
+    const sp = Math.hypot(p.vx, p.vy) || 1;
+    const newSp = Math.max(sp * 1.4, 240);
+    p.vx = -p.vx / sp * newSp;
+    p.vy = -p.vy / sp * newSp;
+    p.deflected = true;
+    p.homing = false;
+    p.life = Math.max(p.life, 3);
+    fe.hitStopFrames = Math.max(fe.hitStopFrames, 3);
+    fe.soundEvents.push('deflect');
+    // 對發射者造成 2 點傷害
+    if (p.source && !p.source.dead && p.source.hurt) {
+      p.source.hurt(2, p.x, 'slash', fe);
+    }
+    // 反彈火花
+    for (let i = 0; i < 6; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const s = 1 + Math.random() * 3;
+      this.particles.push({
+        x: p.x, y: p.y,
+        vx: Math.cos(ang) * s, vy: Math.sin(ang) * s,
+        life: 0.3, color: '#ffffff', size: 2,
+      });
+    }
   }
 
   // ----  combat：踩踏 / 揮砍 / 接觸傷害 ----
@@ -506,6 +670,37 @@ export class EntityManager {
     for (const it of this.items) it.draw(ctx);
     for (const o of this.orbs) o.draw(ctx);
     for (const c of this.coins) c.draw(ctx);
+    // 投射物（酸液彈 / 靈魂彈；反彈後轉亮白）
+    for (const p of this.projectiles) {
+      if (p.remove) continue;
+      ctx.save();
+      if (p.deflected) {
+        // 反彈態：亮白核心 + 白色光暈
+        ctx.shadowColor = 'rgba(255,255,255,0.95)';
+        ctx.shadowBlur = 10;
+        ctx.fillStyle = '#ffffff';
+      } else if (p.kind === 'soul') {
+        // 靈魂彈：藍白光暈核心
+        ctx.shadowColor = 'rgba(140,210,255,0.9)';
+        ctx.shadowBlur = 8;
+        ctx.fillStyle = '#bfe6ff';
+      } else {
+        // 酸液彈：酸性綠
+        ctx.shadowColor = 'rgba(168,255,94,0.8)';
+        ctx.shadowBlur = 6;
+        ctx.fillStyle = '#a8ff5e';
+      }
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+      ctx.fill();
+      // 內核高光
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = p.deflected ? '#ffffff' : 'rgba(255,255,255,0.85)';
+      ctx.beginPath();
+      ctx.arc(p.x - p.r * 0.3, p.y - p.r * 0.3, p.r * 0.35, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
     // 怪物（受擊閃白期間附帶輕微抖動）
     for (const e of this.enemies) {
       ctx.save();
