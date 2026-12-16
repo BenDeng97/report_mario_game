@@ -26,12 +26,11 @@
 //   { knockback: {vx,vy}|null, bounceVy: number|null, damage: number,
 //     hitStopFrames: number, coinsGained: number,
 //     soundEvents: string[], hurtPlayer: boolean, respawnSafe: boolean,
-//     healed: number, pickupGun: boolean, explosions: [], splits: [] }
+//     healed: number, explosions: [], splits: [] }
 //   - knockback / bounceVy：玩家受擊或踩踏/彈跳時建議施加的玩家速度（px/s，由遊戲端套用）
 //   - damage：本幀玩家應受到的傷害點數；遊戲端套用後自行設定 player.invuln
 //   - hurtPlayer / respawnSafe：碰觸荊棘等地形陷阱時為 true
 //   - healed：能量球拾取次數（遊戲端於 maxHp 上限內回復 HP）
-//   - pickupGun：本幀拾取 GunPickup（遊戲端據以設定 player.hasGun = true）
 //   - explosions / splits：EXPLOSIVE / SPLITTER 詞綴事件，由本管理器自行解析
 //   ※ 邊界約定：manager 只「讀取」玩家狀態、只「輸出」事件，永不寫入 player 欄位。
 //
@@ -43,7 +42,7 @@
 
 import { PatrolCrawler, WingedFlyer, ShieldGuard, CeilingAmbusher,
          SoulSummoner, SpringBeetle, SpitterFlyer, ENEMY_MAP_CODES } from './enemy.js';
-import { QuestionTotem, PhysicsCoin, EnergyOrb, WonderSeed, GunPickup } from './items.js';
+import { QuestionTotem, PhysicsCoin, EnergyOrb, WonderSeed } from './items.js';
 import { SpikeHazard, CrumblingBridge, BounceMushroom, CrackedWall,
          RunawayPlatform, DelaySpike } from './traps.js';
 
@@ -85,8 +84,6 @@ export class EntityManager {
     this.items = [];      // QuestionTotem / WonderSeed
     this.coins = [];      // PhysicsCoin
     this.orbs = [];       // EnergyOrb
-    this.gunPickups = []; // GunPickup（問號磚稀有掉落）
-    this.bullets = [];    // 玩家子彈 { x, y, vx, t, remove }
     this.projectiles = []; // 敵方投射物 { x, y, vx, vy, r, dmg, life, source, kind, ... }
     this.traps = [];      // Spike / Bridge / Mushroom / Wall / Platform / DelaySpike
     this.particles = [];  // 碎裂 debris
@@ -108,8 +105,6 @@ export class EntityManager {
     this.items = [];
     this.coins = [];
     this.orbs = [];
-    this.gunPickups = [];
-    this.bullets = [];
     this.projectiles = [];
     this.traps = [];
     this.particles = [];
@@ -176,7 +171,6 @@ export class EntityManager {
       frameEvents,
       spawnCoin: (x, y, vx, vy) => this.coins.push(new PhysicsCoin(x, y, vx, vy)),
       spawnOrb: (x, y) => this.orbs.push(new EnergyOrb(x, y)),
-      spawnGun: (x, y) => this.gunPickups.push(new GunPickup(x, y)),
       spawnDebris: (x, y, vx, vy, color) => this.particles.push({
         x, y, vx, vy, life: 0.6 + Math.random() * 0.4, color: color || '#999', size: 2 + Math.random() * 3,
       }),
@@ -225,7 +219,6 @@ export class EntityManager {
       hurtPlayer: false,
       respawnSafe: false,
       healed: 0,
-      pickupGun: false,  // 本幀玩家拾取了 GunPickup（遊戲端據以設定 player.hasGun）
       explosions: [],   // EXPLOSIVE 詞綴事件（本管理器解析）
       splits: [],       // SPLITTER 詞綴事件（本管理器解析）
     };
@@ -242,8 +235,6 @@ export class EntityManager {
     for (const it of this.items) it.update(dt, world);
     for (const c of this.coins) c.update(dt, world);
     for (const o of this.orbs) o.update(dt, world);
-    for (const g of this.gunPickups) g.update(dt, world);
-    this.updateBullets(dt);
     this.updateProjectiles(dt, mapGrid, player);
     for (const t of this.traps) t.update(dt, world);
     this.updateParticles(dt);
@@ -266,7 +257,6 @@ export class EntityManager {
     this.items = this.items.filter(i => !i.remove);
     this.coins = this.coins.filter(c => !c.remove && c.y <= 1200);
     this.orbs = this.orbs.filter(o => !o.remove);
-    this.gunPickups = this.gunPickups.filter(g => !g.remove);
     this.traps = this.traps.filter(t => !t.remove);
 
     return frameEvents;
@@ -281,42 +271,6 @@ export class EntityManager {
       p.life -= dt;
     }
     this.particles = this.particles.filter(p => p.life > 0);
-  }
-
-  // ---- 子彈系統（玩家手槍，遊戲端按 K 觸發）----
-  BULLET_SPEED = 560;     // px/s
-  BULLET_LIFE = 1.3;      // 秒
-  BULLET_DMG = 1;
-
-  spawnGun(x, y) { this.gunPickups.push(new GunPickup(x, y)); }
-
-  spawnBullet(x, y, dir) {
-    this.bullets.push({
-      x, y,
-      vx: dir * this.BULLET_SPEED,
-      dir,
-      t: 0,
-      remove: false,
-    });
-  }
-
-  updateBullets(dt) {
-    const fe = this.lastFrameEvents;
-    for (const b of this.bullets) {
-      b.x += b.vx * dt;
-      b.t += dt;
-      if (b.t > this.BULLET_LIFE) { b.remove = true; continue; }
-      // 與存活怪物碰撞
-      const box = { x: b.x - 4, y: b.y - 2, w: 8, h: 4 };
-      for (const e of this.enemies) {
-        if (e.dead) continue;
-        if (overlap(box, e.bounds)) {
-          if (e.hurt(this.BULLET_DMG, b.x, 'slash', fe)) b.remove = true;
-          break;
-        }
-      }
-    }
-    this.bullets = this.bullets.filter(b => !b.remove);
   }
 
   // ---- 敵方投射物系統（SpitterFlyer 酸液 / SoulSummoner 追蹤靈魂）----
@@ -674,14 +628,6 @@ export class EntityManager {
     // 道具
     for (const it of this.items) it.draw(ctx);
     for (const o of this.orbs) o.draw(ctx);
-    for (const g of this.gunPickups) g.draw(ctx);
-    // 子彈：黃色曳光小膠囊
-    for (const b of this.bullets) {
-      ctx.fillStyle = '#ffd94a';
-      ctx.fillRect(b.x - 4, b.y - 1.5, 8, 3);
-      ctx.fillStyle = 'rgba(255,217,74,0.35)';
-      ctx.fillRect(b.x - 10, b.y - 1, 8, 2);
-    }
     // 敵方投射物：酸液 = 酸綠發光液滴（反彈後偏黃）／靈魂 = 半透明追蹤幽光
     for (const p of this.projectiles) {
       ctx.save();
