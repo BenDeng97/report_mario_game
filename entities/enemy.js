@@ -8,6 +8,10 @@
 //   3 = PatrolCrawler（巡邏栗子蟲）
 //   8 = WingedFlyer（巡弋飛行怪）
 //   13 = ShieldGuard（重甲衝鋒怪；整合分支改掛 13，9 保留給關卡方旗幟）
+//   14 = CeilingAmbusher（天花板伏擊怪）
+//   15 = SoulSummoner（靈魂召喚師）
+//   16 = SpringBeetle（彈簧甲蟲）
+//   17 = SpitterFlyer（噴酸飛行怪；原始碼為 13，避開 ShieldGuard 改掛 17）
 //   （固體地形代號 = 1；其他代號視為非固體）
 //
 // 詞綴系統（affix 屬性，由關卡端/沙盒設定）：
@@ -1016,11 +1020,639 @@ export class ShieldGuard extends Enemy {
   }
 }
 
+// =============================================================
+// SpitterFlyer — 噴酸飛行怪（代號 17；原始碼為 13，避開 ShieldGuard 改掛 17）
+// 定點懸浮；玩家進入 300px → AIM（0.5s 蓄力膨脹）→ 吐出酸液彈
+// → COOLDOWN（1.6s）→ 再次懸浮。酸液彈由 entityManager.projectiles
+// 管理（玩家揮砍可反彈，反彈後對發射者造成 2 點傷害）。
+// =============================================================
+const SF_RANGE = 300;       // 鎖定範圍 px
+const SF_AIM_T = 0.5;       // 蓄力警告秒數
+const SF_COOLDOWN_T = 1.6;  // 吐酸冷卻秒數
+const SF_SPIT_SPEED = 260;  // 酸液彈初速 px/s
+
+export class SpitterFlyer extends Enemy {
+  constructor(x, y, tileSize) {
+    super(x + (tileSize - 30) / 2, y + 4, 30, 24);
+    this.hp = 2; this.maxHp = 2;
+    this.homeY = this.centerY;
+    this.state = 'IDLE';
+    this.stateT = 0;
+    this.t = Math.random() * Math.PI * 2; // 漂浮相位
+  }
+
+  update(dt, world) {
+    if (this.dead) { this.tickDeath(dt, world); return; }
+    const { player } = world;
+    this.tickTimers(dt, world);
+    this.t += dt * 2.6;
+
+    // 懸浮漂浮（含冷卻期間）；面向玩家
+    this.y = this.homeY + Math.sin(this.t) * 10 - this.h / 2;
+    if (player && !player.dead) {
+      this.facing = player.centerX >= this.centerX ? 1 : -1;
+    }
+
+    if (this.state === 'IDLE') {
+      if (player && !player.dead) {
+        const dist = Math.hypot(player.centerX - this.centerX,
+                                player.centerY - this.centerY);
+        if (dist < SF_RANGE) { this.state = 'AIM'; this.stateT = SF_AIM_T; }
+      }
+    } else if (this.state === 'AIM') {
+      this.stateT -= dt;
+      if (this.stateT <= 0) {
+        this._spit(world);
+        this.state = 'COOLDOWN';
+        this.stateT = SF_COOLDOWN_T;
+      }
+    } else if (this.state === 'COOLDOWN') {
+      this.stateT -= dt;
+      if (this.stateT <= 0) this.state = 'IDLE';
+    }
+    this.tickDeath(dt, world);
+  }
+
+  // 朝玩家方向吐出酸液彈（world.spawnProjectile 由 entityManager 提供）
+  _spit(world) {
+    const { player } = world;
+    if (!player || player.dead || !world.spawnProjectile) return;
+    const sx = this.centerX + this.facing * 10;
+    const sy = this.centerY + 5;
+    const dx = player.centerX - sx;
+    const dy = player.centerY - sy;
+    const d = Math.max(1, Math.hypot(dx, dy));
+    world.spawnProjectile(sx, sy, dx / d * SF_SPIT_SPEED, dy / d * SF_SPIT_SPEED, {
+      kind: 'acid', r: 5, dmg: 1, life: 4, source: this,
+    });
+    world.frameEvents.soundEvents.push('spit');
+  }
+
+  draw(ctx) {
+    const { x, y, w, h } = this;
+    ctx.save();
+    if (this.dead) {
+      if (!this.deathTransform(ctx)) { ctx.restore(); return; }
+      if (this.explState !== 'PRIMING') {
+        const sq = 1 - Math.max(0, this.squashT) / 0.35;
+        ctx.globalAlpha = 1 - sq * 0.7;
+        ctx.translate(x + w / 2, y + h / 2);
+        ctx.scale(1 + sq * 0.5, Math.max(0.15, 1 - sq));
+        ctx.translate(-(x + w / 2), -(y + h / 2));
+      }
+    }
+    const cx = x + w / 2, cy = y + h / 2;
+    const f = this.facing;
+    const aiming = this.state === 'AIM' && !this.dead;
+
+    // ---- 半透明翅膀（高頻扇動）----
+    const flap = Math.sin(this.t * 11) * 0.8;
+    for (const s of [-1, 1]) {
+      ctx.save();
+      ctx.translate(cx + s * (w / 2 - 4), y + h * 0.3);
+      ctx.rotate(s * (0.4 + flap));
+      ctx.fillStyle = 'rgba(190,200,180,0.26)';
+      ctx.beginPath();
+      ctx.ellipse(s * 8, -1, 10, 5, s * 0.35, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // ---- 深色甲殼身體 ----
+    ctx.fillStyle = '#262b24';
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, w / 2, h / 2, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(90,105,85,0.55)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, w / 2, h / 2, 0, Math.PI * 1.1, Math.PI * 1.9);
+    ctx.stroke();
+
+    // ---- 酸液囊（AIM 蓄力膨脹 + 綠色輝光）----
+    const sacR = aiming ? 6.5 + (1 - this.stateT / SF_AIM_T) * 2 : 5.5;
+    ctx.save();
+    ctx.shadowColor = 'rgba(140,255,90,0.9)';
+    ctx.shadowBlur = aiming ? 10 : 5;
+    ctx.fillStyle = aiming ? '#a8ff5e' : '#79d43c';
+    ctx.beginPath();
+    ctx.ellipse(cx + f * (w * 0.22), cy + h * 0.18, sacR, sacR * 0.85, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // ---- 發光複眼 ----
+    ctx.save();
+    ctx.shadowColor = 'rgba(190,255,120,0.9)';
+    ctx.shadowBlur = 5;
+    ctx.fillStyle = '#d8ff9a';
+    ctx.beginPath();
+    ctx.ellipse(cx + f * (w * 0.28), cy - h * 0.16, 2.6, 3.1, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // ---- 口器（AIM 時張開）----
+    const open = aiming ? 3.5 : 1.5;
+    ctx.fillStyle = '#141a12';
+    ctx.beginPath();
+    ctx.moveTo(cx + f * (w * 0.34), cy + h * 0.1 - open);
+    ctx.lineTo(cx + f * (w * 0.52), cy + h * 0.1);
+    ctx.lineTo(cx + f * (w * 0.34), cy + h * 0.1 + open);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.restore();
+    this.drawFlash(ctx);
+  }
+}
+
+// =============================================================
+// CeilingAmbusher — 天花板伏擊怪（代號 14）
+// 以絲線吊掛於天花板搖曳；玩家進入下方偵測範圍 → 斷線俯衝
+// （重力 + 水平突進）→ 落地 STUNNED（1.2s 硬直）→ RETURN 飛回
+// 吊點重新懸掛。絲線繪製至上方最近固體地格或地圖頂緣。
+// =============================================================
+const CA_TRIGGER_X = 90;    // 水平偵測半徑 px
+const CA_TRIGGER_Y = 220;   // 垂直偵測深度 px
+const CA_LUNCH_VX = 160;    // 俯衝水平突進 px/s
+const CA_STUN_T = 1.2;      // 落地硬直秒數
+const CA_RETURN_SP = 130;   // 飛回吊點速度 px/s
+
+export class CeilingAmbusher extends Enemy {
+  constructor(x, y, tileSize) {
+    super(x + (tileSize - 26) / 2, y + 6, 26, 22);
+    this.hp = 2; this.maxHp = 2;
+    this.hangX = this.centerX;
+    this.hangY = this.centerY;
+    this.state = 'HANG';
+    this.stateT = 0;
+    this.t = Math.random() * Math.PI * 2; // 搖曳相位
+  }
+
+  update(dt, world) {
+    if (this.dead) { this.tickDeath(dt, world); return; }
+    const { player, mapGrid, tileSize: ts } = world;
+    this._world = world; // 供 draw() 繪製絲線錨點
+    this.tickTimers(dt, world);
+    this.t += dt * 1.8;
+
+    if (this.state === 'HANG') {
+      // 絲線搖曳：小幅左右擺動
+      this.x = this.hangX - this.w / 2 + Math.sin(this.t) * 7;
+      this.y = this.hangY - this.h / 2 + Math.cos(this.t * 0.7) * 2;
+      if (player && !player.dead) {
+        const dx = Math.abs(player.centerX - this.centerX);
+        const dy = player.centerY - this.centerY;
+        if (dx < CA_TRIGGER_X && dy > 0 && dy < CA_TRIGGER_Y) {
+          this.state = 'DROP';
+          this.vy = 60; // 初始下墜速度
+          this.vx = Math.sign(player.centerX - this.centerX) * CA_LUNCH_VX;
+          world.frameEvents.soundEvents.push('ambush-drop');
+        }
+      }
+    } else if (this.state === 'DROP') {
+      // 重力俯衝（1800 px/s²、上限 840 px/s）+ 碰撞感知水平移動
+      this.vy = Math.min(this.vy + 1800 * dt, 840);
+      this.moveX(this.vx * dt, mapGrid, ts);
+      this.moveY(this.vy * dt, mapGrid, ts);
+      this.facing = this.vx >= 0 ? 1 : -1;
+      if (this.grounded) {
+        this.state = 'STUNNED';
+        this.stateT = CA_STUN_T;
+        this.vx = 0; this.vy = 0;
+        world.frameEvents.soundEvents.push('ambush-land');
+      }
+      // 安全網：掉出地圖底部直接移除
+      if (this.y > world.mapGrid.length * ts + 64) this.remove = true;
+    } else if (this.state === 'STUNNED') {
+      this.stateT -= dt;
+      if (this.stateT <= 0) this.state = 'RETURN';
+    } else if (this.state === 'RETURN') {
+      // 飛回吊點：直線補間，抵達後重新懸掛
+      const dx = this.hangX - this.centerX;
+      const dy = this.hangY - this.centerY;
+      const d = Math.hypot(dx, dy);
+      if (d < 6) {
+        this.state = 'HANG';
+        this.x = this.hangX - this.w / 2;
+        this.y = this.hangY - this.h / 2;
+      } else {
+        this.x += dx / d * CA_RETURN_SP * dt;
+        this.y += dy / d * CA_RETURN_SP * dt;
+        this.facing = dx >= 0 ? 1 : -1;
+      }
+    }
+    this.tickDeath(dt, world);
+  }
+
+  // 絲線頂點：往上掃描最近固體地格頂面；找不到則錨定地圖頂緣
+  _threadAnchor(world) {
+    const { mapGrid, tileSize: ts } = world;
+    const c = Math.floor(this.centerX / ts);
+    const r0 = Math.floor(this.y / ts);
+    for (let r = r0 - 1; r >= 0; r--) {
+      if (tileSolid(mapGrid, c, r)) return r * ts + ts; // 地格底面
+    }
+    return 0; // 地圖頂緣
+  }
+
+  draw(ctx) {
+    const { x, y, w, h } = this;
+    ctx.save();
+
+    // ---- 絲線（HANG / RETURN 狀態繪製）----
+    if (!this.dead && (this.state === 'HANG' || this.state === 'RETURN')) {
+      const anchorY = this._threadAnchor(this._world || { mapGrid: [], tileSize: 32 });
+      ctx.strokeStyle = 'rgba(200,210,220,0.35)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(this.centerX, anchorY);
+      ctx.lineTo(this.centerX, y + 2);
+      ctx.stroke();
+    }
+
+    if (this.dead) {
+      if (!this.deathTransform(ctx)) { ctx.restore(); return; }
+      if (this.explState !== 'PRIMING') {
+        const sq = 1 - Math.max(0, this.squashT) / 0.35;
+        ctx.globalAlpha = 1 - sq * 0.7;
+        ctx.translate(x + w / 2, y + h / 2);
+        ctx.scale(1 + sq * 0.5, Math.max(0.15, 1 - sq));
+        ctx.translate(-(x + w / 2), -(y + h / 2));
+      }
+    }
+    const cx = x + w / 2, cy = y + h / 2;
+    const f = this.facing;
+    const diving = this.state === 'DROP' && !this.dead;
+    const stunned = this.state === 'STUNNED' && !this.dead;
+
+    // ---- 深色甲殼身體（DROP 時前傾拉伸）----
+    if (diving) {
+      ctx.translate(cx, cy);
+      ctx.rotate(Math.max(-0.4, Math.min(0.4, this.vx / 400)));
+      ctx.scale(0.9, 1.15);
+      ctx.translate(-cx, -cy);
+    }
+    ctx.fillStyle = '#2a2530';
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, w / 2, h / 2, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(120,100,140,0.5)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, w / 2, h / 2, 0, Math.PI * 1.1, Math.PI * 1.9);
+    ctx.stroke();
+
+    // ---- 腹部尖鉗（DROP 時張開）----
+    const clawOpen = diving ? 4 : 1.5;
+    ctx.fillStyle = '#17131c';
+    for (const s of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(cx + s * 4, y + h - 2);
+      ctx.lineTo(cx + s * (6 + clawOpen), y + h + 5 + clawOpen);
+      ctx.lineTo(cx + s * 1, y + h + 1);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // ---- 雙眼（STUNNED 時 X 形暈眩）----
+    ctx.save();
+    if (stunned) {
+      ctx.strokeStyle = '#ffd75e';
+      ctx.lineWidth = 1.4;
+      for (const s of [-1, 1]) {
+        const ex = cx + s * 5, ey = cy - 2;
+        ctx.beginPath();
+        ctx.moveTo(ex - 2, ey - 2); ctx.lineTo(ex + 2, ey + 2);
+        ctx.moveTo(ex + 2, ey - 2); ctx.lineTo(ex - 2, ey + 2);
+        ctx.stroke();
+      }
+    } else {
+      ctx.shadowColor = 'rgba(255,120,120,0.9)';
+      ctx.shadowBlur = 5;
+      ctx.fillStyle = diving ? '#ff8a7a' : '#e8b4c8';
+      for (const s of [-1, 1]) {
+        ctx.beginPath();
+        ctx.ellipse(cx + s * 5 + f * 1.5, cy - 2, 2.2, 2.8, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+
+    // ---- STUNNED 頭頂暈眩星環 ----
+    if (stunned) {
+      ctx.fillStyle = 'rgba(255,215,94,0.8)';
+      for (let i = 0; i < 3; i++) {
+        const a = this.t * 4 + i * Math.PI * 2 / 3;
+        ctx.beginPath();
+        ctx.arc(cx + Math.cos(a) * 12, y - 6 + Math.sin(a) * 3, 1.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    ctx.restore();
+    this.drawFlash(ctx);
+  }
+}
+
+// =============================================================
+// SoulSummoner — 靈魂召喚師（代號 15）
+// 懸浮法師怪，hp 4。玩家進入 260px → 每 3 秒召喚 1–2 顆緩慢
+// 追蹤的靈魂彈（homing 投射物，由 entityManager.projectiles 管理）。
+// 本體死亡時 manager 會一併清除其所有靈魂彈。
+// =============================================================
+const SS_RANGE = 260;      // 召喚偵測範圍 px
+const SS_SUMMON_T = 3.0;   // 召喚冷卻秒數
+const SS_WINDUP_T = 0.6;   // 召喚前搖（核心膨脹警告）秒數
+const SS_SOUL_SPEED = 90;  // 靈魂彈速度 px/s（緩慢）
+const SS_SOUL_TURN = 2.2;  // 靈魂彈轉向率 rad/s
+
+export class SoulSummoner extends Enemy {
+  constructor(x, y, tileSize) {
+    super(x + (tileSize - 28) / 2, y + 4, 28, 30);
+    this.hp = 4; this.maxHp = 4;
+    this.homeY = this.centerY;
+    this.state = 'IDLE';
+    this.stateT = 0;
+    this.t = Math.random() * Math.PI * 2; // 漂浮相位
+  }
+
+  update(dt, world) {
+    if (this.dead) { this.tickDeath(dt, world); return; }
+    const { player } = world;
+    this.tickTimers(dt, world);
+    this.t += dt * 2.0;
+
+    // 懸浮漂浮；面向玩家
+    this.y = this.homeY + Math.sin(this.t) * 8 - this.h / 2;
+    if (player && !player.dead) {
+      this.facing = player.centerX >= this.centerX ? 1 : -1;
+    }
+
+    if (this.state === 'IDLE') {
+      if (player && !player.dead) {
+        const dist = Math.hypot(player.centerX - this.centerX,
+                                player.centerY - this.centerY);
+        if (dist < SS_RANGE) { this.state = 'WINDUP'; this.stateT = SS_WINDUP_T; }
+      }
+    } else if (this.state === 'WINDUP') {
+      this.stateT -= dt;
+      if (this.stateT <= 0) {
+        this._summon(world);
+        this.state = 'COOLDOWN';
+        this.stateT = SS_SUMMON_T;
+      }
+    } else if (this.state === 'COOLDOWN') {
+      this.stateT -= dt;
+      if (this.stateT <= 0) this.state = 'IDLE';
+    }
+    this.tickDeath(dt, world);
+  }
+
+  // 召喚 1–2 顆靈魂彈（隨機數量），朝玩家方向發射、緩慢追蹤
+  _summon(world) {
+    const { player } = world;
+    if (!player || player.dead || !world.spawnProjectile) return;
+    const n = 1 + (Math.random() < 0.5 ? 1 : 0);
+    for (let i = 0; i < n; i++) {
+      const sx = this.centerX + (i - (n - 1) / 2) * 10;
+      const sy = this.centerY;
+      const dx = player.centerX - sx;
+      const dy = player.centerY - sy;
+      const d = Math.max(1, Math.hypot(dx, dy));
+      world.spawnProjectile(sx, sy, dx / d * SS_SOUL_SPEED, dy / d * SS_SOUL_SPEED, {
+        kind: 'soul', r: 6, dmg: 1, life: 6, source: this,
+        homing: true, turn: SS_SOUL_TURN, speed: SS_SOUL_SPEED,
+      });
+    }
+    world.frameEvents.soundEvents.push('soul-summon');
+  }
+
+  draw(ctx) {
+    const { x, y, w, h } = this;
+    ctx.save();
+    if (this.dead) {
+      if (!this.deathTransform(ctx)) { ctx.restore(); return; }
+      if (this.explState !== 'PRIMING') {
+        const sq = 1 - Math.max(0, this.squashT) / 0.35;
+        ctx.globalAlpha = 1 - sq * 0.7;
+        ctx.translate(x + w / 2, y + h / 2);
+        ctx.scale(1 + sq * 0.5, Math.max(0.15, 1 - sq));
+        ctx.translate(-(x + w / 2), -(y + h / 2));
+      }
+    }
+    const cx = x + w / 2, cy = y + h / 2;
+    const f = this.facing;
+    const windup = this.state === 'WINDUP' && !this.dead;
+
+    // ---- 飄動長袍（底部波浪擺動）----
+    const sway = Math.sin(this.t * 2.2) * 2;
+    ctx.fillStyle = '#232038';
+    ctx.beginPath();
+    ctx.moveTo(cx - w / 2 + 2, cy - h * 0.1);
+    ctx.quadraticCurveTo(cx - w / 2 - 2 + sway, y + h * 0.7, cx - w / 2 + 4 + sway, y + h);
+    ctx.lineTo(cx + w / 2 - 4 + sway, y + h);
+    ctx.quadraticCurveTo(cx + w / 2 + 2 + sway, y + h * 0.7, cx + w / 2 - 2, cy - h * 0.1);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(130,120,190,0.45)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // ---- 兜帽頭部 ----
+    ctx.fillStyle = '#2e2a4a';
+    ctx.beginPath();
+    ctx.ellipse(cx, cy - h * 0.22, w * 0.36, h * 0.3, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // 兜帽陰影內的面部
+    ctx.fillStyle = '#0d0b18';
+    ctx.beginPath();
+    ctx.ellipse(cx + f * 1.5, cy - h * 0.18, w * 0.22, h * 0.18, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // ---- 雙眼（WINDUP 時增亮）----
+    ctx.save();
+    ctx.shadowColor = 'rgba(160,140,255,0.95)';
+    ctx.shadowBlur = windup ? 9 : 4;
+    ctx.fillStyle = windup ? '#d8ccff' : '#9a8cf0';
+    for (const s of [-1, 1]) {
+      ctx.beginPath();
+      ctx.ellipse(cx + s * 3.4 + f * 1.5, cy - h * 0.2, 1.6, 2.2, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // ---- 手中靈魂核心（WINDUP 膨脹警告）----
+    const coreR = windup ? 4 + (1 - this.stateT / SS_WINDUP_T) * 3.5 : 4;
+    ctx.save();
+    ctx.shadowColor = 'rgba(150,220,255,0.95)';
+    ctx.shadowBlur = windup ? 12 : 6;
+    ctx.fillStyle = windup ? '#c8ecff' : '#8fd4ff';
+    ctx.beginPath();
+    ctx.arc(cx + f * (w * 0.42), cy + h * 0.05, coreR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.restore();
+    this.drawFlash(ctx);
+  }
+}
+
+// =============================================================
+// SpringBeetle — 彈簧甲蟲（代號 16）
+// 地面巡邏甲蟲，hp 3。踩踏 / 下劈攻擊「無法造成傷害」：
+// 殼體壓縮蓄力，並透過 fe.knockback 將玩家以 -1800 px/s 彈飛
+// （sandbox 於 bounceVy 之後套用 knockback，故 -1800 覆蓋踩踏
+// 彈跳 -480）。水平揮砍則可正常造成傷害。
+// =============================================================
+const SB_SPEED = 60;        // 巡邏速度 px/s
+const SB_COMPRESS_T = 0.3;  // 殼體壓縮動畫秒數
+const SB_LAUNCH_VY = -1800; // 踩踏彈飛速度 px/s（規格確認值）
+
+export class SpringBeetle extends Enemy {
+  constructor(x, y, tileSize) {
+    super(x + (tileSize - 30) / 2, y + tileSize - 26, 30, 26);
+    this.hp = 3; this.maxHp = 3;
+    this.vx = -SB_SPEED;
+    this.walkT = 0;
+    this.turnCooldown = 0;
+    this.compressT = 0; // 踩踏壓縮動畫計時
+  }
+
+  // 踩踏 / 下劈：殼體壓縮、無傷害、彈飛玩家；其餘方法正常受擊
+  hurt(dmg, fromX, method, frameEvents) {
+    if (this.dead || this.invuln > 0) return false;
+    if (method === 'stomp' || method === 'downslash') {
+      this.compressT = SB_COMPRESS_T;
+      this.invuln = 0.25;
+      this.hitFlash = 0.1;
+      frameEvents.knockback = { vx: 0, vy: SB_LAUNCH_VY };
+      frameEvents.hitStopFrames = Math.max(frameEvents.hitStopFrames, 3);
+      frameEvents.soundEvents.push('spring-boing');
+      return true; // 回傳 true 讓 manager 認定「命中」（踩踏判定成立）
+    }
+    return super.hurt(dmg, fromX, method, frameEvents);
+  }
+
+  update(dt, world) {
+    if (this.dead) { this.tickDeath(dt, world); return; }
+    const { mapGrid, tileSize: ts } = world;
+    this.tickTimers(dt, world);
+    this.walkT += dt * 9;
+    if (this.compressT > 0) this.compressT -= dt;
+
+    // 巡邏（擊退/壓縮期間不主動移動）
+    if (this.kbVx === 0 && this.invuln <= 0.15 && this.compressT <= 0) {
+      this.vx = approach(this.vx, this.facing * SB_SPEED, 10, dt);
+    } else {
+      this.vx = approach(this.vx, 0, 12, dt);
+    }
+
+    this.moveX(this.vx * dt, mapGrid, ts);
+    if (this.turnCooldown > 0) this.turnCooldown -= dt;
+    else if (this.hitWall) { this.facing *= -1; this.turnCooldown = 0.2; }
+    else if (this.grounded && !this.groundAhead(mapGrid, ts)) {
+      this.facing *= -1;
+      this.turnCooldown = 0.2;
+    }
+
+    this.vy += GRAVITY * dt;
+    if (this.vy > MAX_FALL) this.vy = MAX_FALL;
+    this.moveY(this.vy * dt, mapGrid, ts);
+    this.tickDeath(dt, world);
+  }
+
+  draw(ctx) {
+    const { x, y, w, h } = this;
+    ctx.save();
+    if (this.dead) {
+      if (!this.deathTransform(ctx)) { ctx.restore(); return; }
+      if (this.explState !== 'PRIMING') {
+        const sq = 1 - Math.max(0, this.squashT) / 0.35;
+        ctx.globalAlpha = 1 - sq * 0.7;
+        ctx.translate(x + w / 2, y + h);
+        ctx.scale(1 + sq * 0.6, Math.max(0.15, 1 - sq));
+        ctx.translate(-(x + w / 2), -(y + h));
+      }
+    }
+    const f = this.facing;
+    const cx = x + w / 2;
+
+    // ---- 殼體壓縮（踩踏蓄力）：以底部為錨點擠壓 ----
+    let compressK = 0;
+    if (!this.dead && this.compressT > 0) {
+      compressK = Math.sin((1 - this.compressT / SB_COMPRESS_T) * Math.PI); // 0→1→0
+      ctx.translate(cx, y + h);
+      ctx.scale(1 + 0.18 * compressK, 1 - 0.3 * compressK);
+      ctx.translate(-cx, -(y + h));
+    }
+
+    // ---- 短腳（三對）----
+    ctx.strokeStyle = '#1d2216';
+    ctx.lineWidth = 2;
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 3; i++) {
+      const lx = x + 7 + i * ((w - 14) / 2);
+      const ph = this.walkT + i * (Math.PI * 2 / 3);
+      const swing = Math.sin(ph) * 2.5;
+      ctx.beginPath();
+      ctx.moveTo(lx, y + h - 7);
+      ctx.lineTo(lx + swing, y + h - 1);
+      ctx.stroke();
+    }
+
+    // ---- 深色腹部 ----
+    ctx.fillStyle = '#1a1f14';
+    ctx.beginPath();
+    ctx.ellipse(cx, y + h * 0.76, w * 0.4, h * 0.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // ---- 彈簧殼（深綠圓頂 + 金屬彈簧紋）----
+    const grad = ctx.createLinearGradient(0, y, 0, y + h);
+    grad.addColorStop(0, '#3d4a30');
+    grad.addColorStop(1, '#232c1a');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.ellipse(cx, y + h * 0.5, w * 0.5, h * 0.42, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // 殼面彈簧螺旋紋（壓縮時紋路收緊）
+    ctx.strokeStyle = compressK > 0 ? 'rgba(220,240,180,0.75)' : 'rgba(160,180,120,0.4)';
+    ctx.lineWidth = 1.2;
+    for (let i = -1; i <= 1; i++) {
+      const ry = y + h * (0.42 + i * 0.13 * (1 - compressK * 0.5));
+      ctx.beginPath();
+      ctx.ellipse(cx, ry, w * (0.34 - Math.abs(i) * 0.08), h * 0.05, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // ---- 頭部（面向巡邏方向）----
+    ctx.fillStyle = '#161a10';
+    ctx.beginPath();
+    ctx.ellipse(cx + f * (w * 0.44), y + h * 0.62, w * 0.16, h * 0.16, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // 發光眼
+    ctx.save();
+    ctx.shadowColor = 'rgba(255,220,120,0.9)';
+    ctx.shadowBlur = 4;
+    ctx.fillStyle = '#ffd75e';
+    ctx.beginPath();
+    ctx.arc(cx + f * (w * 0.48), y + h * 0.58, 1.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.restore();
+    this.drawFlash(ctx);
+  }
+}
+
 // 供 entityManager 使用：地圖代號 → 類別對照
 export const ENEMY_MAP_CODES = {
   3: PatrolCrawler,
   8: WingedFlyer,
   13: ShieldGuard,
+  14: CeilingAmbusher,
+  15: SoulSummoner,
+  16: SpringBeetle,
+  17: SpitterFlyer,
 };
 
 export { overlap };

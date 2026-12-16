@@ -14,7 +14,13 @@
 //   2 = QuestionTotem      3 = PatrolCrawler     4 = SpikeHazard
 //   5 = CrumblingBridge    6 = BounceMushroom    7 = CrackedWall
 //   8 = WingedFlyer       13 = ShieldGuard（整合分支改掛 13；9 保留給關卡方旗幟）
-//   10 = RunawayPlatform   11 = DelaySpike       12 = WonderSeed
+//   14 = CeilingAmbusher  15 = SoulSummoner     16 = SpringBeetle
+//   17 = SpitterFlyer     10 = RunawayPlatform  11 = DelaySpike   12 = WonderSeed
+//
+// 敵方投射物（本管理器管理）：
+//   world.spawnProjectile(x, y, vx, vy, opts) 供 enemy.js 發射；
+//   酸液彈可被玩家揮砍反彈（方向反轉 + 2 點傷害回源怪）；
+//   靈魂彈緩慢追蹤玩家，召喚師死亡時一併清除。
 //
 // frameEvents 標準輸出：
 //   { knockback: {vx,vy}|null, bounceVy: number|null, damage: number,
@@ -35,7 +41,8 @@
 //   player.attackBox = { x, y, w, h, dir } | null（dir: LEFT/RIGHT/UP/DOWN）
 // =============================================================
 
-import { PatrolCrawler, WingedFlyer, ShieldGuard, ENEMY_MAP_CODES } from './enemy.js';
+import { PatrolCrawler, WingedFlyer, ShieldGuard, CeilingAmbusher,
+         SoulSummoner, SpringBeetle, SpitterFlyer, ENEMY_MAP_CODES } from './enemy.js';
 import { QuestionTotem, PhysicsCoin, EnergyOrb, WonderSeed, GunPickup } from './items.js';
 import { SpikeHazard, CrumblingBridge, BounceMushroom, CrackedWall,
          RunawayPlatform, DelaySpike } from './traps.js';
@@ -43,6 +50,15 @@ import { SpikeHazard, CrumblingBridge, BounceMushroom, CrackedWall,
 function overlap(a, b) {
   return a.x < b.x + b.w && a.x + a.w > b.x &&
          a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
+// 固體地格判定（投射物碰撞用；與 enemy.js 同慣例）
+function tileSolidAt(mapGrid, col, row) {
+  if (!mapGrid) return false;
+  if (row < 0 || row >= mapGrid.length) return false;
+  const rowArr = mapGrid[row];
+  if (!rowArr || col < 0 || col >= rowArr.length) return false;
+  return rowArr[col] === 1;
 }
 
 // Phase 3 非對稱判定盒：以中心為基準縮放包圍盒（k>1 放大、k<1 縮小）
@@ -71,6 +87,7 @@ export class EntityManager {
     this.orbs = [];       // EnergyOrb
     this.gunPickups = []; // GunPickup（問號磚稀有掉落）
     this.bullets = [];    // 玩家子彈 { x, y, vx, t, remove }
+    this.projectiles = []; // 敵方投射物 { x, y, vx, vy, r, dmg, life, source, kind, ... }
     this.traps = [];      // Spike / Bridge / Mushroom / Wall / Platform / DelaySpike
     this.particles = [];  // 碎裂 debris
     this.flashes = [];    // 爆炸紅圓閃光 { x, y, r, t }
@@ -93,6 +110,7 @@ export class EntityManager {
     this.orbs = [];
     this.gunPickups = [];
     this.bullets = [];
+    this.projectiles = [];
     this.traps = [];
     this.particles = [];
     this.flashes = [];
@@ -118,6 +136,10 @@ export class EntityManager {
           case 7: this.traps.push(new CrackedWall(x, y, tileSize)); break;
           case 8: this.enemies.push(new WingedFlyer(x, y, tileSize)); break;
           case 13: this.enemies.push(new ShieldGuard(x, y, tileSize)); break;
+          case 14: this.enemies.push(new CeilingAmbusher(x, y, tileSize)); break;
+          case 15: this.enemies.push(new SoulSummoner(x, y, tileSize)); break;
+          case 16: this.enemies.push(new SpringBeetle(x, y, tileSize)); break;
+          case 17: this.enemies.push(new SpitterFlyer(x, y, tileSize)); break;
           case 10: this.traps.push(new RunawayPlatform(x, y, tileSize)); break;
           case 11: this.traps.push(new DelaySpike(x, y, tileSize)); break;
           case 12: this.items.push(new WonderSeed(x, y, tileSize)); break;
@@ -159,6 +181,7 @@ export class EntityManager {
         x, y, vx, vy, life: 0.6 + Math.random() * 0.4, color: color || '#999', size: 2 + Math.random() * 3,
       }),
       setWonder: (secs) => this.triggerWonder(secs),
+      spawnProjectile: (x, y, vx, vy, opts) => this.spawnProjectile(x, y, vx, vy, opts),
     };
   }
 
@@ -221,6 +244,7 @@ export class EntityManager {
     for (const o of this.orbs) o.update(dt, world);
     for (const g of this.gunPickups) g.update(dt, world);
     this.updateBullets(dt);
+    this.updateProjectiles(dt, mapGrid, player);
     for (const t of this.traps) t.update(dt, world);
     this.updateParticles(dt);
     this.updateFlashes(dt);
@@ -276,6 +300,28 @@ export class EntityManager {
     });
   }
 
+  // ---- 敵方投射物系統（SpitterFlyer 酸液 / SoulSummoner 追蹤靈魂）----
+  // 契約：enemy.js 透過 world.spawnProjectile(x, y, vx, vy, opts) 發射，
+  //   opts = { kind:'acid'|'soul', r, dmg, life, source, homing?, turn?, speed? }
+  // 酸液彈被玩家 attackBox 覆蓋時反彈：方向反轉 + 對 source 造成 2 點傷害；
+  // source 死亡時其所有投射物清除；撞上固體地格立即移除。
+  spawnProjectile(x, y, vx, vy, opts = {}) {
+    this.projectiles.push({
+      x, y, vx, vy,
+      r: opts.r ?? 5,
+      dmg: opts.dmg ?? 1,
+      life: opts.life ?? 4,
+      source: opts.source ?? null,
+      kind: opts.kind ?? 'acid',
+      homing: !!opts.homing,
+      turn: opts.turn ?? 0,     // 追蹤轉向率 rad/s
+      speed: opts.speed ?? 0,   // 追蹤彈恆定速率 px/s
+      reflected: false,
+      t: 0,
+      remove: false,
+    });
+  }
+
   updateBullets(dt) {
     const fe = this.lastFrameEvents;
     for (const b of this.bullets) {
@@ -293,6 +339,83 @@ export class EntityManager {
       }
     }
     this.bullets = this.bullets.filter(b => !b.remove);
+  }
+
+  updateProjectiles(dt, mapGrid, player) {
+    const fe = this.lastFrameEvents;
+    // 來源Monster死亡（如 SoulSummoner 被擊殺）：清除其投射物；
+    // 已反彈的酸液例外（玩家成功反彈後可繼續命中其他怪物）
+    this.projectiles = this.projectiles.filter(p => !p.source || !p.source.dead || p.reflected);
+
+    // 玩家 attackBox（與 combat 一致 ×1.15 寬容）
+    const attackBox = (player && !player.dead) ? player.attackBox : null;
+    const reflBox = attackBox ? scaleBox(attackBox, 1.15) : null;
+
+    for (const p of this.projectiles) {
+      p.t += dt;
+      p.life -= dt;
+      if (p.life <= 0) { p.remove = true; continue; }
+
+      // homing：以 turn 速率緩慢把速度向量轉向您玩家
+      if (p.homing && p.turn > 0 && player && !player.dead) {
+        const dx = player.centerX - p.x;
+        const dy = player.centerY - p.y;
+        const cur = Math.atan2(p.vy, p.vx);
+        const want = Math.atan2(dy, dx);
+        let diff = want - cur;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        const maxTurn = p.turn * dt;
+        const na = cur + Math.max(-maxTurn, Math.min(maxTurn, diff));
+        const sp = p.speed || Math.hypot(p.vx, p.vy);
+        p.vx = Math.cos(na) * sp;
+        p.vy = Math.sin(na) * sp;
+      }
+
+      // 移動
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+
+      // 固體地格碰撞：立即移除
+      if (tileSolidAt(mapGrid, Math.floor(p.x / this.tileSize),
+                                Math.floor(p.y / this.tileSize))) {
+        p.remove = true; continue;
+      }
+
+      const box = { x: p.x - p.r, y: p.y - p.r, w: p.r * 2, h: p.r * 2 };
+
+      // 已反彈：命中怪物 → 2 點傷害並移除；不再傷玩家
+      if (p.reflected) {
+        for (const e of this.enemies) {
+          if (e.dead) continue;
+          if (overlap(box, e)) { e.hurt(2, p.x, 'slash', fe); p.remove = true; break; }
+        }
+        continue;
+      }
+
+      // 玩家揮砍反彈（僅酸液）：方向反轉 + 2 點傷害回源怪
+      if (p.kind === 'acid' && reflBox && overlap(reflBox, box)) {
+        p.reflected = true;
+        p.vx = -p.vx;
+        p.vy = -p.vy;
+        p.life = Math.max(p.life, 2); // 反彈後保留至少 2 秒飛行時間
+        if (p.source && !p.source.dead) p.source.hurt(2, p.x, 'slash', fe);
+        continue;
+      }
+
+      // 命中玩家：fe.damage + 擊退（與接觸傷害同幀不重複計傷）
+      if (player && !player.dead && player.invuln <= 0 && fe.damage === 0 &&
+          overlap(box, player)) {
+        fe.damage = p.dmg;
+        fe.hurtPlayer = true;
+        const dir = player.centerX < p.x ? -1 : 1;
+        fe.knockback = { vx: dir * 240, vy: -240 };
+        fe.hitStopFrames = Math.max(fe.hitStopFrames, 6);
+        fe.soundEvents.push('hurt');
+        p.remove = true;
+      }
+    }
+    this.projectiles = this.projectiles.filter(p => !p.remove);
   }
 
   // ---- 詞綴事件解析 ----
@@ -558,6 +681,32 @@ export class EntityManager {
       ctx.fillRect(b.x - 4, b.y - 1.5, 8, 3);
       ctx.fillStyle = 'rgba(255,217,74,0.35)';
       ctx.fillRect(b.x - 10, b.y - 1, 8, 2);
+    }
+    // 敵方投射物：酸液 = 酸綠發光液滴（反彈後偏黃）／靈魂 = 半透明追蹤幽光
+    for (const p of this.projectiles) {
+      ctx.save();
+      if (p.kind === 'soul') {
+        ctx.shadowColor = 'rgba(150,220,255,0.95)';
+        ctx.shadowBlur = 8;
+        ctx.globalAlpha = 0.75;
+        ctx.fillStyle = '#bfe6ff';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 0.4;
+        ctx.fillStyle = '#eaf6ff';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y - 1, p.r * 0.5, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.shadowColor = 'rgba(140,255,110,0.9)';
+        ctx.shadowBlur = 6;
+        ctx.fillStyle = p.reflected ? '#d8ff8a' : '#8fe23c';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
     }
     for (const c of this.coins) c.draw(ctx);
     // 怪物（受擊閃白期間附帶輕微抖動）
