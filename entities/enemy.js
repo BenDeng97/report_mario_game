@@ -7,7 +7,11 @@
 // 地圖代號（與 entityManager.spawnFromMap 對應）：
 //   3 = PatrolCrawler（巡邏栗子蟲）
 //   8 = WingedFlyer（巡弋飛行怪）
-//   9 = ShieldGuard（重甲衝鋒怪）
+//   13 = ShieldGuard（重甲衝鋒怪；整合分支改掛 13，9 保留給關卡方旗幟）
+//   14 = CeilingAmbusher（天花板伏擊怪）
+//   15 = SoulSummoner（靈魂召喚師）
+//   16 = SpringBeetle（彈簧甲蟲）
+//   17 = SpitterFlyer（噴酸飛行怪；原始碼為 13，避開 ShieldGuard 改掛 17）
 //   （固體地形代號 = 1；其他代號視為非固體）
 //
 // 詞綴系統（affix 屬性，由關卡端/沙盒設定）：
@@ -118,7 +122,8 @@ export class Enemy {
     const dir = this.centerX < fromX ? -1 : 1; // 從攻擊者方向往外飛
     this.kbVx = dir * (method === 'stomp' ? 120 : 270); // px/s
     if (method !== 'stomp') this.kbVy = -150;
-    frameEvents.soundEvents.push(this.hp <= 0 ? 'enemy-defeat' : 'enemy-hit');
+    // Boss（ShieldGuard）死亡輸出 boss-defeat → 遊戲端計 1000 分
+    frameEvents.soundEvents.push(this.hp <= 0 ? (this.isBoss ? 'boss-defeat' : 'enemy-defeat') : 'enemy-hit');
     if (this.hp <= 0) {
       this.dead = true;
       this.squashT = 0.35;
@@ -616,7 +621,7 @@ export class WingedFlyer extends Enemy {
 }
 
 // =============================================================
-// ShieldGuard — 重甲衝鋒怪（代號 9）
+// ShieldGuard — 重甲衝鋒怪（代號 13）
 // 狀態機：PATROL → TELEGRAPH(0.6s 閃白蓄力) → CHARGE(0.5s 高速衝刺)
 //         → COOLDOWN(1.0s 硬直) → PATROL
 // Phase 3：正面水平揮砍 → BLOCKED(0.5s 舉盾格擋、0 傷害、玩家擊退)；
@@ -631,6 +636,7 @@ const SG_STAGGERED = 1.2;    // 暈眩硬直秒數
 export class ShieldGuard extends Enemy {
   constructor(x, y, tileSize) {
     super(x + (tileSize - 38) / 2, y + tileSize - 42, 38, 42);
+    this.isBoss = true;     // 頭目標記 → 死亡事件改用 boss-defeat
     this.hp = 3; this.maxHp = 3;
     this.speed = 90;        // px/s
     this.chargeSpeed = 360; // px/s
@@ -1015,7 +1021,7 @@ export class ShieldGuard extends Enemy {
 }
 
 // =============================================================
-// SpitterFlyer — 噴酸飛行怪（代號 13）
+// SpitterFlyer — 噴酸飛行怪（代號 17；原始碼為 13，避開 ShieldGuard 改掛 17）
 // 定點懸浮；玩家進入 300px → AIM（0.5s 蓄力膨脹）→ 吐出酸液彈
 // → COOLDOWN（1.6s）→ 再次懸浮。酸液彈由 entityManager.projectiles
 // 管理（玩家揮砍可反彈，反彈後對發射者造成 2 點傷害）。
@@ -1160,7 +1166,7 @@ export class SpitterFlyer extends Enemy {
 }
 
 // =============================================================
-// CeilingAmbusher —  CeilingAmbusher 天花板伏擊怪（代號 14）
+// CeilingAmbusher — 天花板伏擊怪（代號 14）
 // 以絲線吊掛於天花板搖曳；玩家進入下方偵測範圍 → 斷線俯衝
 // （重力 + 水平突進）→ 落地 STUNNED（1.2s 硬直）→ RETURN 飛回
 // 吊點重新懸掛。絲線繪製至上方最近固體地格或地圖頂緣。
@@ -1296,7 +1302,7 @@ export class CeilingAmbusher extends Enemy {
     ctx.ellipse(cx, cy, w / 2, h / 2, 0, Math.PI * 1.1, Math.PI * 1.9);
     ctx.stroke();
 
-    // ---- 腹部尖鉅（DROP 時張開）----
+    // ---- 腹部尖鉗（DROP 時張開）----
     const clawOpen = diving ? 4 : 1.5;
     ctx.fillStyle = '#17131c';
     for (const s of [-1, 1]) {
@@ -1642,11 +1648,11 @@ export class SpringBeetle extends Enemy {
 export const ENEMY_MAP_CODES = {
   3: PatrolCrawler,
   8: WingedFlyer,
-  9: ShieldGuard,
-  13: SpitterFlyer,
+  13: ShieldGuard,
   14: CeilingAmbusher,
   15: SoulSummoner,
   16: SpringBeetle,
+  17: SpitterFlyer,
 };
 
 export { overlap };
