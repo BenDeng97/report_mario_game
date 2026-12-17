@@ -1,0 +1,13 @@
+# build artifacts
+*.o
+*.exe
+*.dll
+
+# vendored raylib binaries (re-download with tools/get_raylib.ps1)
+vendor/
+
+# editor / OS noise
+.vs/
+.idea/
+Thumbs.db
+.DS_Store

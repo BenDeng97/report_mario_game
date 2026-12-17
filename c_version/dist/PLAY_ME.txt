@@ -1,0 +1,16 @@
+SUPER PIXEL BROS - C/raylib port
+--------------------------------
+Double-click super_pixel_bros.exe to play.
+(Keep raylib.dll in the same folder.)
+
+Controls:
+  Move      : Arrow Left/Right or A/D
+  Jump      : Space/Z/Up/W (hold = jump higher)
+  Attack    : J/X (hold Down = down kick, hold Up = up swing)
+  Pause     : ESC
+  Menu      : ENTER
+
+Goal: reach the flag at the right edge of each level.
+3 levels, 3 lives, 400 seconds per level.
+Stomp enemies from above; in the castle level, hit the
+shield-guard boss from behind or above (frontal hits are parried).
